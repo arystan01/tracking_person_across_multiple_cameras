@@ -38,11 +38,19 @@ export type Candidate = {
 }
 export type RouteMap = { floor_id: string; url: string; alt_text: string; width?: number; height?: number }
 export type Clip = {
-  clip_id: string; candidate_id?: string | null; status: string; state?: string | null
-  camera_id?: string | null; t_start?: string; error_code?: string | null; url?: string | null
+  clip_id: string; candidate_id?: string | null; tracklet_id?: string | null; status: string; state?: string | null
+  camera_id?: string | null; t_start?: string; t_end?: string; error_code?: string | null; url?: string | null
 }
-type RouteVisit = { id?: string; visit_id?: string; camera?: string; camera_id?: string; t_in: string; source?: string }
-type RouteHypothesis = { id?: string; visits: RouteVisit[] }
+export type RouteVisit = {
+  id?: string; visit_id?: string; camera?: string; camera_id?: string; t_in: string; t_out?: string | null
+  appearance_score?: number | null; open?: boolean; source?: string; tracklet_ids?: string[]; long_gap?: boolean; flags?: string[]
+  projected_trajectory?: { x: number; y: number; floor_id: string }[]
+}
+export type RouteHypothesis = {
+  id?: string; visits: RouteVisit[]; requires_confirmation?: boolean
+  observed_gaps?: { t_from?: string | null; t_to?: string | null; geometry?: { floor_id?: string; points?: [number, number][] } | null }[]
+}
+export type RangeEstimate = { minimum: number; maximum: number; unit: 'm' | 'm/s'; source: 'OBSERVED' | 'INFERRED' | 'FALLBACK' | 'MIXED' }
 export type CaseView = {
   case_id: string; revision: number; route_revision: number; lifecycle: string
   mode?: string | null; done: boolean; stop_reason?: string | null
@@ -53,7 +61,7 @@ export type CaseView = {
   errors: { message?: string | null; error?: string | null; code?: string | null; camera_id?: string | null }[]
   unobserved_windows: { camera_id?: string | null; t_from?: string | null; t_to?: string | null; reason?: string | null }[]
   best_hypothesis?: RouteHypothesis | null; alternatives?: RouteHypothesis[]
-  estimate?: { last_observed_camera?: string | null; last_observed_time?: string | null; valid_until?: string | null } | null
+  estimate?: { last_observed_camera?: string | null; last_observed_time?: string | null; valid_until?: string | null; speed_range?: RangeEstimate | null; distance_range?: RangeEstimate | null } | null
   route_presentation?: { position_state?: 'OBSERVED' | 'LAST_SEEN' | 'LOST' | 'UNKNOWN'; shown_layers?: string[]; search_area_as_of?: string | null } | null
   clips?: Clip[]
   export?: { export_request_id?: string | null; status?: string; url?: string | null; error_code?: string | null } | null
@@ -109,6 +117,24 @@ export class ControlsError extends Error {
   constructor(message: string, readonly status?: number, readonly code?: string, readonly retryable = false) { super(message) }
 }
 export const casePath = (id: string) => '/v1/cases/' + encodeURIComponent(id)
+/**
+ * Saving a case removes its candidate list but keeps the confirmed clips and photos.
+ * Rebuild the confirmed candidates from those so their evidence can still be opened.
+ */
+export function withSavedCandidates(view: CaseView): CaseView {
+  if (view.candidates.length || !['EXPORTING', 'SAVED'].includes(view.lifecycle)) return view
+  return { ...view, candidates: (view.clips ?? []).flatMap((clip): Candidate[] => {
+    if (clip.state !== 'CONFIRMED' || !clip.candidate_id || !clip.tracklet_id) return []
+    // Clips include a few seconds of context, so the sighting time comes from the route.
+    const visit = view.best_hypothesis?.visits.find((item) => item.tracklet_ids?.includes(clip.tracklet_id!))
+    return [{
+      candidate_id: clip.candidate_id, tracklet_id: clip.tracklet_id, camera_id: clip.camera_id,
+      t_start: visit?.t_in ?? clip.t_start, t_end: visit?.t_out ?? clip.t_end, appearance_score: visit?.appearance_score,
+      decision_state: 'CONFIRMED', clip_id: clip.clip_id, clip_status: clip.status, clip_state: clip.state,
+      thumbnail_refs: [casePath(view.case_id) + '/candidates/' + encodeURIComponent(clip.candidate_id) + '/thumbnails/0'],
+    }]
+  }) }
+}
 export const allowed = (user: User | undefined, permission: string) =>
   !!user && (user.permissions.includes('*') || user.permissions.includes(permission))
 type RequestOptions = { body?: object | FormData; key?: string; signal?: AbortSignal; mime?: string; method?: 'POST' | 'PUT' }

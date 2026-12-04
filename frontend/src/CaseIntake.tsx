@@ -1,29 +1,32 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { CropEditor } from './CropEditor'
+import { fullCrop } from './crop'
 import { FolderKanban, ImagePlus, Plus } from 'lucide-react'
 
 const formatted = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 })
 
 function localTime(timestamp: number) {
   const parts = Object.fromEntries(formatted.formatToParts(timestamp).map(({ type, value }) => [type, value]))
-  return { date: [parts.year, parts.month, parts.day].join('-'), time: parts.hour + ':' + parts.minute }
+  return { date: [parts.year, parts.month, parts.day].join('-'), time: [parts.hour, parts.minute, parts.second].join(':') }
 }
 
-function ReferencePreview({ src, rotation, crop }: Photo) {
+function PhotoCanvas({ src, rotation, crop, className, name }: Photo & { className: string; name: string }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
     const image = new Image()
     image.onload = () => {
       const target = canvas.current
       if (!target || crop[0] >= crop[2] || crop[1] >= crop[3]) return
-      drawPhoto(target, image, { src, rotation, crop }, 400)
+      drawPhoto(target, image, { src, rotation, crop }, 700)
+      target.style.setProperty('--photo-ratio', String(target.width / target.height))
     }
     image.src = src
     return () => { image.onload = null }
   }, [src, rotation, crop])
-  return <canvas ref={canvas} className="reference-preview" role="img" aria-label="Cropped reference photo preview"/>
+  return <canvas ref={canvas} className={className} role="img" aria-label={name}/>
 }
 
 type Photo = { src: string; rotation: number; crop: number[] }
@@ -63,16 +66,17 @@ export async function preparePhoto(photo: Photo) {
   })
 }
 
-export function CaseIntake({ locations, submit }: {
+export function CaseIntake({ locations, submit, period }: {
   locations: Record<string, string>
+  period?: { start: string; end: string }
   submit: (fields: IntakeFields) => Promise<void>
 }) {
   const [src, setSrc] = useState('')
   const [fileError, setFileError] = useState('')
   const [rotation, setRotation] = useState(0)
-  const [crop, setCrop] = useState([0, 0, 100, 100])
-  const [known] = useState(() => localTime(Date.now() - 15 * 60_000))
-  const [end] = useState(() => localTime(Date.now()))
+  const [crop, setCrop] = useState(fullCrop)
+  const [known] = useState(() => localTime(period ? Date.parse(period.start) : Date.now() - 15 * 60_000))
+  const [end] = useState(() => localTime(period ? Date.parse(period.end) : Date.now()))
   const [busy, setBusy] = useState(false)
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
@@ -80,7 +84,7 @@ export function CaseIntake({ locations, submit }: {
 
   function readFile(file?: File) {
     const requestId = ++generation.current
-    setSrc(''); setFileError(''); setReading(false); setRotation(0); setCrop([0, 0, 100, 100])
+    setSrc(''); setFileError(''); setReading(false); setRotation(0); setCrop(fullCrop)
     if (!file) return
     setError('')
     if (!['image/jpeg', 'image/png'].includes(file.type) && (file.type || !/\.(jpe?g|png)$/i.test(file.name))) {
@@ -149,8 +153,11 @@ export function CaseIntake({ locations, submit }: {
       <label className="file-field"><input type="file" aria-label="Reference photo" disabled={busy} accept="image/jpeg,image/png,.jpg,.jpeg,.png" onChange={(e) => readFile(e.target.files?.[0])}/></label>
       {fileError && <p className="notice error" role="alert">{fileError}</p>}
       {src && <>
-        <ReferencePreview src={src} crop={crop} rotation={rotation}/>
-        <label>Rotation<select disabled={busy} value={rotation} onChange={(e) => setRotation(Number(e.target.value))}>
+        <p className="muted">Drag on the photo to select the person. Drag inside the box to move it, or a corner to resize it.</p>
+        <CropEditor crop={crop} change={setCrop} disabled={busy}>
+          <PhotoCanvas src={src} crop={fullCrop} rotation={rotation} className="crop-source" name="Full reference photo"/>
+        </CropEditor>
+        <label>Rotation<select disabled={busy} value={rotation} onChange={(e) => { setRotation(Number(e.target.value)); setCrop(fullCrop) }}>
           {[0, 90, 180, 270].map((value) => <option key={value} value={value}>{value}°</option>)}
         </select></label>
         <fieldset className="crop" disabled={busy}><legend>Crop (%)</legend>
@@ -160,12 +167,17 @@ export function CaseIntake({ locations, submit }: {
               setCrop((previous) => previous.map((part, current) => current === index ? value : part))
             }}/></label>)}
         </fieldset>
+        <div className="crop-result"><span>Photo used for the search</span>
+          <PhotoCanvas src={src} crop={crop} rotation={rotation} className="reference-preview" name="Cropped reference photo preview"/></div>
+        {crop !== fullCrop && <button type="button" className="secondary" disabled={busy} onClick={() => setCrop(fullCrop)}>Use full photo</button>}
       </>}
       </div>
     </section>
     <section className="panel form intake-card">
       <header className="ops-panel-header"><span className="ops-panel-icon"><FolderKanban size={18}/></span><div><h2>Case information</h2><p>Record the last known sighting</p></div></header>
       <div className="intake-fields">
+      <label>Case title<input name="title" maxLength={120} pattern=".*\S.*" title="Enter a title" placeholder="For example, Woman in red dress" required disabled={busy}/></label>
+      <p className="muted">Shown in the case list and report. Avoid using a full name.</p>
       <label>Last-known camera or zone<select name="camera" required disabled={busy}>{Object.entries(locations).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
       <div className="field-row">
         <label>Last-known date<input type="date" name="date" defaultValue={known.date} required disabled={busy}/></label>

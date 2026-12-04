@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Download, FileClock } from 'lucide-react'
 import { type AuditExport, type Controls } from './controls'
+import { dateTime } from './Workspace'
 
 export function Audit({ client, refresh }: { client: Controls; refresh: number }) {
   const [events, setEvents] = useState<Record<string, unknown>[]>([])
@@ -25,6 +26,6 @@ export function Audit({ client, refresh }: { client: Controls; refresh: number }
     {error && <p className="notice error" role="alert">{error}</p>}
     {manifest && <section className="panel"><h2>Audit export ready</h2><p>{manifest.row_count} events · SHA-256 {manifest.sha256}</p>
       <div className="dialog-actions"><a className="secondary" href={'/dashboard-api/controls' + manifest.events_url}><Download size={15}/> Events</a><a className="secondary" href={'/dashboard-api/controls' + manifest.manifest_url}><Download size={15}/> Manifest</a></div></section>}
-    <section className="panel cases-panel"><h2>IAM events</h2>{events.length ? events.map((event, index) => <div className="case-row" key={String(event.event_id ?? index)}><FileClock size={18}/><span><strong>{String(event.event_type ?? 'Event')}</strong><small>{String(event.occurred_at ?? '')}</small></span></div>) : <p className="muted">No IAM events.</p>}</section>
+    <section className="panel cases-panel"><h2>IAM events</h2>{events.length ? events.map((event, index) => <div className="case-row" key={String(event.event_id ?? index)}><FileClock size={18}/><span><strong>{String(event.event_type ?? 'Event')}</strong><small>{dateTime(String(event.occurred_at ?? ''))} KST</small></span></div>) : <p className="muted">No IAM events.</p>}</section>
   </>
 }

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CaseGovernance } from '../CaseGovernance'
-import { Controls, ControlsError, type CaseView } from '../controls'
+import { Controls, ControlsError, type CaseDetail, type CaseView } from '../controls'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
@@ -95,4 +95,45 @@ it('aborts reads for an unmounted case without showing stale errors', async () =
   fail(new Error('Aborted old case request'))
   await Promise.resolve()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+const detail: CaseDetail = {
+  case_id: 'case-1', target_id: 'target-1', site_id: 'site', site_version: 'v1', lifecycle: 'CLOSED',
+  created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', revision: 4, route_revision: 3,
+  profile: 'ADULT', params_version: 'v1', last_known: { camera_id: 'A', time: '2026-01-01T00:00:00Z' },
+  window: { start: '2026-01-01T00:00:00Z', end: '2026-01-01T01:00:00Z' }, retention_due_at: '2026-01-15T00:00:00Z',
+}
+const hold = { hold_id: 'hold-1', external_ticket_id: 'POLICE-7', reason: 'Investigation', active: true, set_at: '2026-01-02T00:00:00Z' }
+
+it('shows the scheduled deletion date, and that an active legal hold pauses it', async () => {
+  const { props, holds } = setup()
+  const { rerender } = render(<CaseGovernance {...props} detail={detail}/>)
+  expect(screen.getByText(/scheduled for deletion on 15 Jan 2026, 09:00:00 KST/)).toBeInTheDocument()
+  holds.mockResolvedValue([hold])
+  rerender(<CaseGovernance {...props} detail={detail} refreshKey={1}/>)
+  expect(await screen.findByText(/Deletion is paused by 1 active legal hold\./)).toBeInTheDocument()
+})
+
+it('explains that retention has not started while a search is active', async () => {
+  const { props } = setup()
+  render(<CaseGovernance {...props} view={{ ...view, lifecycle: 'SEARCHING' }} detail={{ ...detail, retention_due_at: null }}/>)
+  expect(screen.getByText(/retention period starts when the search closes/)).toBeInTheDocument()
+  await screen.findByText('Decision history (1)')
+})
+
+it('releases a legal hold through an inline form that can be cancelled', async () => {
+  const { props, client, holds } = setup()
+  holds.mockResolvedValue([hold])
+  const release = vi.spyOn(client, 'releaseLegalHold').mockResolvedValue({ ...hold, active: false })
+  render(<CaseGovernance {...props} detail={detail}/>)
+  fireEvent.click(await screen.findByText('Release'))
+  fireEvent.click(screen.getByText('Cancel'))
+  expect(release).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('Release'))
+  const ticket = screen.getByLabelText('Release ticket for POLICE-7')
+  fireEvent.change(ticket, { target: { value: 'POLICE-8' } })
+  fireEvent.change(screen.getByLabelText('Release reason for POLICE-7'), { target: { value: 'Case resolved' } })
+  fireEvent.submit(ticket.closest('form')!)
+  await waitFor(() => expect(release).toHaveBeenCalledWith('case-1', hold, 'POLICE-8', 'Case resolved', 4))
+  await waitFor(() => expect(props.refresh).toHaveBeenCalled())
 })

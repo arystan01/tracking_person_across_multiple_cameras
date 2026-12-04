@@ -172,3 +172,124 @@
 @media(max-width:640px) {
   .search-stages { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
+
+/* Candidate evidence, location estimate, and retention. */
+.signal { display:inline-block; margin:4px 4px 0 0; padding:1px 6px; border:1px solid #665233; border-radius:5px; background:#302a20; color:#ffe1a3; font-size:.73rem }
+.trace-console .candidate-icon { width:44px; height:56px; overflow:hidden }
+.candidate-icon img { width:100%; height:100%; object-fit:cover }
+.trace-console .candidate-copy small { white-space:normal }
+dialog.review-dialog { width:min(760px,calc(100% - 26px)) }
+.evidence-comparison { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-bottom:12px }
+.evidence-comparison figure { margin:0; display:grid; gap:5px }
+.evidence-comparison figure > :first-child { width:100%; height:min(300px,38dvh); object-fit:contain; border-radius:8px; background:#0c151f }
+.evidence-comparison figcaption { color:var(--muted); font-size:.82rem; text-align:center }
+.evidence-empty { display:grid; place-items:center; padding:4px; color:var(--muted); font-size:.82rem; text-align:center }
+.evidence-crops { grid-column:1/-1; display:flex; gap:6px; overflow-x:auto; padding:4px }
+.evidence-crops button { flex:none; width:52px; height:68px; padding:0; overflow:hidden; border:2px solid var(--line); border-radius:7px; background:#0c151f }
+.evidence-crops button[aria-pressed=true] { border-color:var(--accent) }
+.evidence-crops img { width:100%; height:100%; object-fit:cover }
+.evidence-crops .evidence-empty { font-size:0 }
+.location-card { margin-top:10px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-raised) }
+.location-card header { display:flex; gap:9px; color:var(--accent) }
+.location-card header strong { color:var(--bright) }
+.location-card header p { font-size:.84rem }
+.location-card dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr)); gap:10px; margin:12px 0 0 }
+.location-card dt { color:var(--muted); font-size:.8rem }
+.location-card dd { margin:2px 0 0; font-size:.9rem }
+.location-card dd small { display:block }
+.route-sightings h3 { margin:0; font-size:.95rem }
+.link-button { display:block; margin-top:3px; padding:2px 0; border:0; background:none; color:var(--accent); font-size:.84rem; text-decoration:underline; text-underline-offset:3px }
+.retention-summary { display:flex; gap:9px; padding:10px 13px 14px; color:var(--bright); font-size:.9rem }
+.retention-summary svg { flex:none; margin-top:2px; color:var(--accent) }
+.retention-summary strong { display:block }
+.delete-scope { margin-top:10px }
+.delete-scope ul { margin:5px 0 10px; padding-left:20px }
+.delete-scope .check-row { margin-top:12px }
+.danger { min-height:36px; padding:6px 11px; border:1px solid #f0917d; border-radius:8px; background:#f5a391; color:#3a0f07; font-weight:700 }
+.danger:hover:enabled { background:#ffc0b2 }
+.case-filters { flex-wrap:wrap; padding:0 0 4px }
+.case-id { overflow-wrap:anywhere; font-family:ui-monospace,monospace }
+.crop-editor { position:relative; width:fit-content; max-width:100%; overflow:hidden; border-radius:8px; cursor:crosshair; touch-action:none; user-select:none }
+/* Small reference crops are enlarged so they can be selected accurately. */
+.crop-source { display:block; width:calc(360px * var(--photo-ratio,1)); max-width:100%; height:auto }
+.crop-box { position:absolute; border:2px solid var(--accent); box-shadow:0 0 0 2000px #050b12a6; cursor:move }
+.crop-handle { position:absolute; width:18px; height:18px; border:2px solid #0d2830; border-radius:4px; background:var(--accent) }
+.crop-handle.nw { left:-2px; top:-2px; cursor:nwse-resize }
+.crop-handle.ne { right:-2px; top:-2px; cursor:nesw-resize }
+.crop-handle.sw { left:-2px; bottom:-2px; cursor:nesw-resize }
+.crop-handle.se { right:-2px; bottom:-2px; cursor:nwse-resize }
+.crop-result { display:grid; gap:5px; color:var(--muted); font-size:.84rem }
+.crop-result .reference-preview { max-height:180px }
+/* Keep the decision reachable while the operator scrolls through evidence. */
+.review-dialog .dialog-actions { position:sticky; bottom:-16px; margin:12px -16px -16px; padding:12px 16px; border-top:1px solid var(--line); background:#141f2a }
+.governance { margin-top:14px }
+.governance details { padding-inline:13px }
+.trace-console .map-controls { flex-wrap:wrap; background:var(--surface-raised) }
+.trace-console .map-controls select { background:var(--surface); border-color:#46596e }
+.trace-console .map-viewport { background:#0f1720 }
+.trace-console .map-legend { display:flex; flex:1; flex-wrap:wrap; gap:4px 14px; margin:0; padding:0 4px; list-style:none; color:var(--muted); font-size:12px }
+.trace-console .map-legend li { display:flex; align-items:center; gap:6px; white-space:nowrap }
+.trace-console .map-legend svg { flex:none }
+@media (max-width:600px) { .trace-console .map-legend { order:1; flex-basis:100% } }
+/* Same colour as the numbered sightings on the map. */
+.trace-console .route-step { background:#22b8dc; color:#0f172a }
+.route-open { display:flex; align-items:center; gap:10px; width:min(320px,100%); margin-top:6px; padding:6px 10px 6px 6px; border:1px solid var(--line); border-radius:8px; background:var(--surface-raised); color:var(--bright); font-size:.86rem; text-align:left }
+.route-open:hover { border-color:var(--accent) }
+.route-open > span:nth-child(2) { flex:1 }
+.route-open small { color:var(--muted) }
+dialog.report-dialog { width:min(860px,calc(100% - 26px)) }
+.report-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px }
+.case-report { padding:28px; border-radius:6px; background:#fff; color:#111827; font-size:13px; line-height:1.5; overflow-wrap:anywhere }
+.case-report h1,.case-report h2 { margin:0; color:#111827 }
+.case-report h1 { font-size:24px }
+.case-report h2 { margin:20px 0 8px; padding-bottom:4px; border-bottom:1px solid #cbd5e1; font-size:15px }
+.case-report p,.case-report figure { margin:0 }
+.trace-console .case-report p { color:#334155 }
+.case-report header { display:flex; justify-content:space-between; gap:20px }
+.case-report header img { height:130px; border-radius:4px }
+.case-report figcaption,.case-report footer { color:#475569; font-size:11px }
+.case-report dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 20px; margin:0 }
+.case-report dl div { display:flex; gap:8px }
+.case-report dt { flex:0 0 96px; color:#475569 }
+.case-report dd { margin:0; font-weight:600 }
+.case-report table { width:100%; border-collapse:collapse }
+.case-report th,.case-report td { padding:6px 8px; border-bottom:1px solid #e2e8f0; text-align:left; vertical-align:middle }
+.case-report th { background:#f1f5f9; color:#334155; font-size:11px }
+.case-report td img { display:block; width:34px; height:60px; object-fit:contain }
+.case-report .evidence-empty { color:#475569 }
+.case-report .map-legend { margin-bottom:6px; padding:7px 10px; border-radius:4px; background:#1b2734; color:#f2f7fc }
+.case-report .report-map img { display:block; width:100%; border-radius:4px }
+.case-report footer { margin-top:22px; padding-top:8px; border-top:1px solid #cbd5e1 }
+@media (max-width:600px) { .case-report { padding:16px } .case-report dl { grid-template-columns:1fr } }
+@media print {
+  @page { margin:14mm }
+  html,body,.app-shell,dialog.report-dialog { color-scheme:light !important; background:#fff !important }
+  body:has(.case-report) .app-shell > :not(.report-dialog),.report-dialog .dialog-head,.report-actions { display:none !important }
+  body:has(.case-report) .app-shell { display:block; min-height:0; background:#fff }
+  dialog.report-dialog { position:static !important; width:100%; max-width:none; max-height:none; margin:0; padding:0; border:0; overflow:visible; background:#fff; box-shadow:none }
+  dialog.report-dialog { border-radius:0 }
+  dialog.report-dialog::backdrop { display:none }
+  .case-report { border-radius:0; padding:0; print-color-adjust:exact; -webkit-print-color-adjust:exact }
+  .case-report tr,.case-report figure,.case-report header { break-inside:avoid }
+  .case-report h2 { break-after:avoid }
+}
+.trace-console .case-strip { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)) }
+.case-strip .link-button { margin:0; font-size:inherit }
+.strip-icon.teal { color:#a8dfcd; background:#203b34 }
+.case-details { margin-top:14px }
+.case-details > div { display:grid; grid-template-columns:auto minmax(0,1fr); gap:18px; padding:13px }
+.case-details > div > img { max-width:160px; max-height:270px; border-radius:8px }
+.case-details .candidate-details { margin:0 }
+.recording-jumps { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0 }
+.recording-jumps b { color:#22b8dc }
+.report-notes { display:grid; gap:5px; margin-bottom:12px }
+.report-notes textarea { width:100%; resize:vertical }
+.report-note-text { white-space:pre-wrap }
+.trace-console .ops-find-grid { align-items:start }
+@media (max-width:600px) { .case-details > div { grid-template-columns:minmax(0,1fr) } }
+@media print { .report-notes { display:none !important } }
+@media (max-width:600px) { .trace-console .monitor .panel-head { flex-wrap:wrap } }
+.map-legend button { display:flex; align-items:center; gap:6px; margin:-3px -6px; padding:3px 6px; border:1px solid var(--line); border-radius:6px; background:none; color:inherit; font:inherit }
+.map-legend button:hover { border-color:var(--accent); color:var(--bright) }
+.map-legend button[aria-pressed=false] { opacity:.6 }
+.trace-console .map-legend { gap:8px 16px }
