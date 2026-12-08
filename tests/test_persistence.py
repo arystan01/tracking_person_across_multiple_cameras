@@ -177,6 +177,34 @@ def test_job_leases_are_exclusive_and_expire_with_attempt_limit(repo_factory):
     ) == []
 
 
+@pytest.mark.parametrize("make_repository", [InMemoryRepository, repository])
+def test_claim_jobs_respects_probe_priority_within_each_fifo_batch(make_repository) -> None:
+    assert_fifo_probe_priority(make_repository())
+
+
+def assert_fifo_probe_priority(repo) -> None:
+    case_id = "case-priority-check"
+    older = NOW - timedelta(seconds=1)
+    newer = NOW + timedelta(milliseconds=1)
+    for job_id, created_at, priority in [
+        ("a-other-camera", NOW, 1), ("b-anchor", NOW, 2),
+        ("z-older-case", older, 0.1), ("c-later-case", newer, 50),
+    ]:
+        repo.add_job(JobRecord(
+            job_id=job_id, case_id=case_id, dedupe_key=job_id,
+            created_at=created_at, updated_at=created_at,
+            payload=PerceptionProbeJob(
+                job_id=job_id, case_id=case_id, target_gallery_ref="gallery-priority",
+                probe=ProbeRequest(probe_id=job_id, camera="A", t_from=NOW,
+                                   t_to=NOW + timedelta(seconds=1), priority=priority),
+            ),
+        ))
+    claimed = repo.claim_jobs(worker_id="priority-worker", now=newer,
+                              lease_expires_at=NOW + timedelta(seconds=20), limit=4, case_id=case_id)
+    assert [job.job_id for job in claimed] == ["z-older-case", "b-anchor", "a-other-camera", "c-later-case"]
+    assert all(job.state == JobState.LEASED and job.attempt == 1 for job in claimed)
+
+
 def test_file_artifact_store_is_atomic_idempotent_and_blocks_traversal(tmp_path):
     store = FileArtifactStore(tmp_path / "artifacts")
     key = "cases/case-1/routes/1/1F.svg"

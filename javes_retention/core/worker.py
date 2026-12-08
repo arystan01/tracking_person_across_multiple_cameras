@@ -9,7 +9,7 @@ import sqlite3
 import threading
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, Literal
 
 from javes_contracts import (
     RetentionCommand,
@@ -213,7 +213,7 @@ class RetentionWorker:
     ) -> list[dict[str, object]]:
         result: list[dict[str, object]] = []
         for receipt in receipts:
-            status = (
+            status: Literal["FAILED", "ALREADY_MISSING", "DELETED"] = (
                 "FAILED"
                 if failed or not receipt.final
                 else "ALREADY_MISSING"
@@ -400,11 +400,11 @@ class RetentionWorker:
                 self.repository.apply_case_marker(command)
                 targets: list[str] = []
                 preserved: list[str] = []
-                for item in self.repository.list_resources(command.case_id):
-                    if item.state == "DELETED":
+                for resource in self.repository.list_resources(command.case_id):
+                    if resource.state == "DELETED":
                         continue
                     candidate = self._effective_resource(
-                        item.resource.model_copy(update={"deleted": False})
+                        resource.resource.model_copy(update={"deleted": False})
                     )
                     if self.policy.should_delete(candidate, command):
                         targets.append(candidate.resource_id)

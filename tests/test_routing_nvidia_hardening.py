@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -207,6 +206,39 @@ def test_timing_fit_uses_development_only_and_pins_provenance() -> None:
     )
     assert repeated.edge_timing_overrides["A-B"]["t_typ"] == 20.0
     assert repeated.edge_timing_overrides["A-B"]["sample_count"] == 2.0
+
+
+def test_timing_fit_rejects_ambiguous_paths_and_duplicate_identities() -> None:
+    def fit(identities: tuple[str, str], edges: list[EdgeDef]) -> RoutingParams:
+        sightings = [
+            {"camera_id": "A", "t_in_s": 0, "t_out_s": 5},
+            {"camera_id": "B", "t_in_s": 25, "t_out_s": 30},
+        ]
+        manifest = json.dumps({"scenarios": [
+            {
+                "id": f"dev-{index}",
+                "split": "development",
+                "oracle": {"global_identity": identity, "sightings": sightings},
+            }
+            for index, identity in enumerate(identities)
+        ]}).encode()
+        graph = SiteGraph(
+            cameras={camera: CameraDef(id=camera) for camera in ("A", "B", "C")},
+            edges=edges,
+        )
+        return fit_development_timing(
+            manifest, graph, RoutingParams(), version="nvidia-timing-v2", min_samples=2
+        )
+
+    direct = EdgeDef(id="A-B", source="A", target="B", t_min=2, t_typ=5, t_max=60)
+    assert fit(("same", "same"), [direct]).edge_timing_overrides == {}
+    assert fit(("first", "second"), [
+        direct, direct.model_copy(update={"id": "parallel"}),
+    ]).edge_timing_overrides == {}
+    assert fit(("first", "second"), [
+        direct.model_copy(update={"id": "A-C", "target": "C"}),
+        direct.model_copy(update={"id": "C-B", "source": "C"}),
+    ]).edge_timing_overrides == {}
 
 
 def test_shadow_report_uses_identical_params_for_development_and_holdout() -> None:

@@ -9,6 +9,7 @@
   ],
   "checksum": "0000000000000000000000000000000000000000000000000000000000000000",
   "display_name": "NVIDIA MTMC 12-camera warehouse",
+  "recording_window": null,
   "site_id": "nvidia-mtmc-12cam",
   "site_version": "nvidia-12cam-v1",
   "timezone": "UTC",

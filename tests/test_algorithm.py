@@ -1,9 +1,7 @@
 """Integration tests for the algorithm."""
 import json
-import uuid
 from datetime import datetime, timedelta, timezone
 
-import pytest
 
 from javes_contracts import (
     Anchors,
@@ -132,12 +130,6 @@ def test_5_re_entry():
     case = CaseInfo(case_id='c', target_id='tgt', start_time=now)
     params = RoutingParams(max_gap_s=2400)
     state = init_state(case, graph, params)
-
-    gt = [
-        GroundTruthVisit('cam_0', now, now+timedelta(seconds=10)),
-        GroundTruthVisit('cam_1', now+timedelta(seconds=2000), now+timedelta(seconds=2010)),
-    ]
-    perc = FakePerception(gt, p_det=1.0)
 
     # Manually build state to just after first exit to OUTSIDE
     v1 = Visit(id='v1', camera='cam_0', t_in=now, t_out=now+timedelta(seconds=10), tracklet_ids=['t1'], entry_edges=[], exit_edges=[], score=0.9)

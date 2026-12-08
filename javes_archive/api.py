@@ -22,7 +22,13 @@ def create_nvidia_archive_app(
     registry: NvidiaArchiveRegistry,
     *,
     service_token: str | Iterable[str] | RotationWindow,
+    additional_registries: Iterable[NvidiaArchiveRegistry] = (),
 ) -> FastAPI:
+    registries = {registry.site_id: registry}
+    for extra in additional_registries:
+        if extra.site_id in registries:
+            raise ValueError(f"duplicate archive site {extra.site_id}")
+        registries[extra.site_id] = extra
     accepted_tokens = (
         service_token.accepted()
         if isinstance(service_token, RotationWindow)
@@ -82,9 +88,13 @@ def create_nvidia_archive_app(
     @app.get("/internal/v1/archive/inspect")
     async def inspect(
         authorization: str | None = Header(default=None),
+        site_id: str | None = None,
     ) -> dict:
         authorise(authorization)
-        return registry.inspect()
+        selected = registries.get(site_id or registry.site_id)
+        if selected is None:
+            raise HTTPException(status_code=404, detail="archive site not found")
+        return selected.inspect()
 
     @app.post("/v1/video-segments", response_model=VideoSegmentResult)
     async def video_segment(
@@ -95,7 +105,9 @@ def create_nvidia_archive_app(
         with operation(
             "archive.read", {"component": "archive", "operation": "segment"}
         ):
-            return registry.segment(VideoSegmentRequest.model_validate(body))
+            request = VideoSegmentRequest.model_validate(body)
+            selected = registries.get(request.site_id or registry.site_id, registry)
+            return selected.segment(request)
 
     instrument_fastapi(app)
     return app

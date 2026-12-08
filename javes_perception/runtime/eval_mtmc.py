@@ -30,7 +30,7 @@ def run_camera(worker: PerceptionWorker, camera_id: str, seconds: float, h_inv: 
     window = worker.archive.window(camera_id, T0, T0 + timedelta(seconds=seconds))
     tracks, _ = worker._track(window)
     out = []
-    for track in tracks.values():
+    for _, track in tracks:
         if track.frames < worker.settings.min_track_frames or not track.features:
             continue
         best = int(np.argmax(track.weights))
@@ -52,7 +52,9 @@ def same_person(a: dict, b: dict, radius: float, min_common: int) -> bool | None
 
 
 def evaluate(tracks: list[dict], radius: float, min_common: int, key: str) -> dict:
-    hits, aps, pos, neg = [], [], [], []
+    hits, aps = [], []
+    pos: list[float] = []
+    neg: list[float] = []
     for i, query in enumerate(tracks):
         ranked = []
         for j, other in enumerate(tracks):

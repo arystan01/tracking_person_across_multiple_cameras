@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import xml.etree.ElementTree as ET
@@ -26,9 +27,9 @@ pytestmark = pytest.mark.real_cv
 CAMERAS = ["Cam006", "Cam007", "Cam008", "Cam009", "Cam011"]
 ROUTING_CAMERAS = ["Cam006", "Cam008", "Cam009", "Cam011"]
 FLOOR_ID = "warehouse"
-MAP_SIZE = (1130, 1080)
-M_PER_PX = 0.3048 / 34.282
 EFFECTIVE_MAX_GAP_S = 15.0
+REFERENCE_BBOX = (959, 243, 1037, 479)
+REFERENCE_FOOT_POINT = (998.0, 475.0)
 
 
 def _reference_jpeg(video: Path) -> bytes:
@@ -39,9 +40,10 @@ def _reference_jpeg(video: Path) -> bytes:
     ok, frame = capture.read()
     capture.release()
     assert ok, f"cannot read reference frame from {video}"
-    # The fixed target is the pink-overall worker at x=494..542, y=82..233.
-    target = frame[82:233, 494:542]
-    assert target.shape[:2] == (151, 48)
+    # Source-reviewed crop in the native 1920 × 1080 frame.
+    assert frame.shape[:2] == (1080, 1920)
+    x1, y1, x2, y2 = REFERENCE_BBOX
+    target = frame[y1:y2, x1:x2]
     encoded_ok, encoded = cv2.imencode(".jpg", target)
     assert encoded_ok
     return encoded.tobytes()
@@ -49,6 +51,7 @@ def _reference_jpeg(video: Path) -> bytes:
 
 def _write_site_registry(run_root: Path, repository_root: Path) -> Path:
     import yaml
+    from javes_site_config.nvidia import canonical_site
 
     fixture = repository_root / "data/nvidia_mtmc/mtmc_12cam"
     site_root = run_root / "site-config"
@@ -58,16 +61,17 @@ def _write_site_registry(run_root: Path, repository_root: Path) -> Path:
     params_dir.mkdir(parents=True)
     shutil.copyfile(fixture / "map.png", site_dir / "map.png")
     homographies = nvidia_pixel_to_map_homographies(fixture, ROUTING_CAMERAS)
+    physical_site = canonical_site(repository_root)
 
     camera_positions = {
-        "Cam009": [80, 940],
-        "Cam011": [160, 1010],
+        "Cam009": physical_site["cameras"]["Cam009"]["map_xy"],
+        "Cam011": physical_site["cameras"]["Cam011"]["map_xy"],
         "Cam006": [370, 280],
         "Cam008": [370, 70],
     }
     coverage = {
-        "Cam009": [[40, 800], [190, 800], [190, 1040], [40, 1040]],
-        "Cam011": [[40, 900], [220, 900], [220, 1070], [40, 1070]],
+        "Cam009": [[310, 780], [710, 780], [710, 1060], [310, 1060]],
+        "Cam011": physical_site["cameras"]["Cam011"]["coverage_polygon"],
         "Cam006": [[250, 190], [430, 190], [430, 330], [250, 330]],
         "Cam008": [[280, 20], [450, 20], [450, 150], [280, 150]],
     }
@@ -93,22 +97,13 @@ def _write_site_registry(run_root: Path, repository_root: Path) -> Path:
         "site": "nvidia-mtmc-12cam",
         "version": "blind-gap-v1",
         "timezone": "UTC",
-        "map": {
-            "floors": [
-                {
-                    "id": FLOOR_ID,
-                    "image": "map.png",
-                    "size_px": list(MAP_SIZE),
-                    "m_per_px": M_PER_PX,
-                }
-            ]
-        },
+        "map": physical_site["map"],
         "cameras": cameras,
         "blind_nodes": [
             {
                 "id": "blind-09-06",
                 "floor": FLOOR_ID,
-                "map_xy": [100, 160],
+                "map_xy": [310, 560],
                 "borders": ["Cam009", "Cam006"],
                 "dwell": {"median_s": 3, "sigma": 0.8},
             },
@@ -130,7 +125,6 @@ def _write_site_registry(run_root: Path, repository_root: Path) -> Path:
                 "t_max": 7.5,
                 "d_m": 3.4,
                 "floor": FLOOR_ID,
-                "map_path": [[100, 600], [100, 160]],
             },
             {
                 "id": "blind-cam06",
@@ -141,7 +135,6 @@ def _write_site_registry(run_root: Path, repository_root: Path) -> Path:
                 "t_max": 7.5,
                 "d_m": 3.0,
                 "floor": FLOOR_ID,
-                "map_path": [[337, 160]],
             },
             {
                 "id": "cam06-blind",
@@ -164,27 +157,7 @@ def _write_site_registry(run_root: Path, repository_root: Path) -> Path:
                 "floor": FLOOR_ID,
             },
         ],
-        "walk_graph": {
-            "nodes": {
-                "cam09-ground": {"floor_id": FLOOR_ID, "map_xy": [100, 896]},
-                "north-turn": {"floor_id": FLOOR_ID, "map_xy": [100, 160]},
-                "cross": {"floor_id": FLOOR_ID, "map_xy": [337, 160]},
-                "cam06-ground": {"floor_id": FLOOR_ID, "map_xy": [337, 237]},
-                "north": {"floor_id": FLOOR_ID, "map_xy": [337, 60]},
-                "south": {"floor_id": FLOOR_ID, "map_xy": [337, 430]},
-                "west": {"floor_id": FLOOR_ID, "map_xy": [220, 160]},
-                "east": {"floor_id": FLOOR_ID, "map_xy": [520, 160]},
-            },
-            "edges": [
-                {"id": "walk-gap-vertical", "from": "cam09-ground", "to": "north-turn", "floor_id": FLOOR_ID, "bidirectional": True},
-                {"id": "walk-gap-cross", "from": "north-turn", "to": "cross", "floor_id": FLOOR_ID, "bidirectional": True},
-                {"id": "walk-cam06", "from": "cross", "to": "cam06-ground", "floor_id": FLOOR_ID, "bidirectional": True},
-                {"id": "walk-north", "from": "cross", "to": "north", "floor_id": FLOOR_ID, "bidirectional": True},
-                {"id": "walk-south", "from": "cam06-ground", "to": "south", "floor_id": FLOOR_ID, "bidirectional": True},
-                {"id": "walk-west", "from": "cross", "to": "west", "floor_id": FLOOR_ID, "bidirectional": True},
-                {"id": "walk-east", "from": "cross", "to": "east", "floor_id": FLOOR_ID, "bidirectional": True},
-            ],
-        },
+        "walk_graph": physical_site["walk_graph"],
         "max_gap_s": EFFECTIVE_MAX_GAP_S,
     }
     (site_dir / "site.yaml").write_text(
@@ -276,9 +249,9 @@ def test_real_cv_blind_gap_reaches_max_gap_with_search_area() -> None:
     }
     assert all(path.is_file() for path in videos.values())
     homographies = nvidia_pixel_to_map_homographies(fixture, CAMERAS)
-    last_known_xy = project_pixel(homographies["Cam009"], 518.0, 233.0)
-    assert 80 <= last_known_xy[0] <= 120
-    assert 870 <= last_known_xy[1] <= 920
+    last_known_xy = project_pixel(homographies["Cam009"], *REFERENCE_FOOT_POINT)
+    assert 405 <= last_known_xy[0] <= 435
+    assert 810 <= last_known_xy[1] <= 840
 
     archive_api = create_nvidia_archive_app(
         archive_registry,
@@ -427,6 +400,7 @@ def test_real_cv_blind_gap_reaches_max_gap_with_search_area() -> None:
             client=main_http,
         ),
         perception_state,
+        now=clock.now,
     )
     decisions: dict[str, str] = {}
     try:
@@ -490,15 +464,14 @@ def test_real_cv_blind_gap_reaches_max_gap_with_search_area() -> None:
             if cam6_tracklets[candidate.tracklet_id].t_in
             < expected_tracklet.t_in - timedelta(seconds=1)
         ]
-        assert earlier_rows, _candidate_table(cam6_result)
-        _, earlier_candidate, earlier_tracklet = max(
-            earlier_rows, key=lambda item: (item[0], item[1].id)
-        )
-
-        for label, candidate, tracklet, decision in (
-            ("earlier", earlier_candidate, earlier_tracklet, "REJECT"),
-            ("expected", expected_candidate, expected_tracklet, "CONFIRM"),
-        ):
+        review = []
+        if earlier_rows:
+            _, earlier_candidate, earlier_tracklet = max(
+                earlier_rows, key=lambda item: (item[0], item[1].id)
+            )
+            review.append(("earlier", earlier_candidate, earlier_tracklet, "REJECT"))
+        review.append(("expected", expected_candidate, expected_tracklet, "CONFIRM"))
+        for label, candidate, tracklet, decision in review:
             response = main_http.post(
                 f"/v1/cases/{case_id}/decisions",
                 headers={
@@ -575,6 +548,15 @@ def test_real_cv_blind_gap_reaches_max_gap_with_search_area() -> None:
 
         case = repository.get(case_id)
         assert case.gallery_ref == gallery_after
+        if case.lifecycle != "CLOSED":
+            (run_root / "incomplete-case.json").write_text(
+                case.model_dump_json(indent=2), encoding="utf-8"
+            )
+            (run_root / "incomplete-jobs.json").write_text(
+                json.dumps([
+                    job.model_dump(mode="json") for job in repository.list_jobs(case_id)
+                ], indent=2), encoding="utf-8"
+            )
         assert case.lifecycle == "CLOSED", {
             "done": case.routing_state.done,
             "stop_reason": case.routing_state.stop_reason,
@@ -633,6 +615,11 @@ def test_real_cv_blind_gap_reaches_max_gap_with_search_area() -> None:
     )
     assert dashboard.status_code == 200, dashboard.text
     view = dashboard.json()
+    (run_root / "case-view.json").write_text(json.dumps(view, indent=2), encoding="utf-8")
+    if view["rendered_route_maps"]:
+        route = view["rendered_route_maps"][0]
+        svg = manager.get_route_svg(case_id, view["route_revision"], route["floor_id"])
+        (run_root / "route.svg").write_bytes(svg)
     assert view["lifecycle"] == "CLOSED"
     assert view["mode"] == "PAST_SUMMARY"
     assert view["stop_reason"] == "MAX_GAP"
@@ -641,17 +628,27 @@ def test_real_cv_blind_gap_reaches_max_gap_with_search_area() -> None:
     assert len(view["estimate"]["reachable_segments"]) >= 2
     assert view["best_hypothesis"] is not None
     best = view["best_hypothesis"]
-    assert any(
-        transition["kind"] == "BLIND" and transition["geometry"]
+    camera_by_visit = {visit["visit_id"]: visit["camera_id"] for visit in best["visits"]}
+    corridor_transitions = [
+        transition
         for transition in best["transitions"]
-    )
-    inferred = next(
-        transition["geometry"]["points"]
-        for transition in best["transitions"]
-        if transition["kind"] == "BLIND" and transition["geometry"]
-    )
-    assert any(abs(point[0] - 100) <= 10 and abs(point[1] - 160) <= 10 for point in inferred)
-    assert any(abs(point[0] - 337) <= 10 and abs(point[1] - 160) <= 10 for point in inferred)
+        if camera_by_visit[transition["from_visit_id"]] in {"Cam009", "Cam011"}
+        and camera_by_visit[transition["to_visit_id"]] == "Cam006"
+    ]
+    # If overlapping Cam011 supplies the final pre-gap tracklet, there is no
+    # declared camera edge from Cam011. The walk graph must still recover the
+    # same corridor geometry as the explicit Cam009 blind-node transition.
+    assert len(corridor_transitions) == 1
+    corridor_transition = corridor_transitions[0]
+    expected_kind = "BLIND" if camera_by_visit[corridor_transition["from_visit_id"]] == "Cam009" else "GAP"
+    assert corridor_transition["kind"] == expected_kind
+    geometry = corridor_transition["geometry"]
+    assert geometry is not None
+    assert geometry["source"] == "WALK_GRAPH"
+    assert "walk-aisle-310::reverse" in geometry["walk_edge_ids"]
+    inferred = geometry["points"]
+    assert max(point[1] for point in inferred) >= 600
+    assert min(point[1] for point in inferred) <= 460
 
     route_map = view["rendered_route_maps"][0]
     route_response = main_http.get(
@@ -683,7 +680,9 @@ def test_real_cv_blind_gap_reaches_max_gap_with_search_area() -> None:
         "stop_reason": view["stop_reason"],
         "position_state": view["route_presentation"]["position_state"],
         "route": [visit["camera_id"] for visit in best["visits"]],
+        "corridor_transition": corridor_transition,
         "candidate_decisions": decisions,
+        "earlier_candidate_filtered": not earlier_rows,
         "validation_only": {
             "camera": "Cam007",
             "best_gallery_cosine": validation_best.cosine,

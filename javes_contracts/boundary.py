@@ -5,11 +5,19 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, Literal, overload
 
 from pydantic import Field, RootModel, field_validator, model_validator
 
-from .routing import ContractModel, MapPosition, ProbeRequest
+from .routing import ContractModel, ManualSighting, MapPosition, ProbeRequest
+
+
+@overload
+def aware_utc(value: datetime) -> datetime: ...
+
+
+@overload
+def aware_utc(value: None) -> None: ...
 
 
 def aware_utc(value: datetime | None) -> datetime | None:
@@ -155,6 +163,7 @@ class VideoSegmentRequest(ContractModel):
     contract_version: Literal["video-archive-request.v1"] = "video-archive-request.v1"
     request_id: str
     camera_id: str
+    site_id: str | None = None
     t_from: datetime
     t_to: datetime | Literal["OPEN"]
 
@@ -264,6 +273,7 @@ class PerceptionProbeJob(ContractModel):
     contract_version: Literal["perception-job.v1"] = "perception-job.v1"
     job_id: str
     case_id: str
+    site_id: str | None = None
     kind: Literal["PROBE"] = "PROBE"
     target_gallery_ref: str
     probe: ProbeRequest
@@ -295,6 +305,7 @@ class CutClipCommand(ContractModel):
     candidate_id: str
     tracklet_id: str
     camera_id: str
+    site_id: str | None = None
     t_from: datetime
     t_to: datetime
     padding_before_s: float = Field(default=0.0, ge=0.0)
@@ -428,11 +439,14 @@ class RetentionResource(ContractModel):
         return aware_utc(value)
 
 
+RetentionAction = Literal["CLOSE_CASE", "DELETE_CASE", "TTL_EXPIRED"]
+
+
 class RetentionCommand(ContractModel):
     contract_version: Literal["retention-command.v1"] = "retention-command.v1"
     command_id: str
     case_id: str
-    action: Literal["CLOSE_CASE", "DELETE_CASE", "TTL_EXPIRED"]
+    action: RetentionAction
     actor_id: str | None = None
     occurred_at: datetime
 
@@ -467,7 +481,7 @@ class RetentionResult(ContractModel):
     contract_version: Literal["retention-result.v1"] = "retention-result.v1"
     command_id: str
     case_id: str
-    action: Literal["CLOSE_CASE", "DELETE_CASE", "TTL_EXPIRED"]
+    action: RetentionAction
     deleted_resource_ids: list[str] = Field(default_factory=list)
     preserved_resource_ids: list[str] = Field(default_factory=list)
     held_resource_ids: list[str] = Field(default_factory=list)
@@ -693,6 +707,7 @@ class SiteCatalogEntry(ContractModel):
     checksum: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     cameras: list[SiteCatalogCamera]
     zones: list[str] = Field(default_factory=list)
+    recording_window: CaseWindow | None = None
 
 
 class ReviewDecisionBody(ContractModel):
@@ -873,6 +888,7 @@ class CaseView(ContractModel):
     candidates: list[CandidateView] = Field(default_factory=list)
     estimate: dict[str, Any] | None = None
     route_presentation: dict[str, Any] | None = None
+    manual_sightings: list[ManualSighting] = Field(default_factory=list)
     rendered_route_maps: list[RouteMapView] = Field(default_factory=list)
     clips: list[dict[str, Any]] = Field(default_factory=list)
     export: dict[str, Any] | None = None

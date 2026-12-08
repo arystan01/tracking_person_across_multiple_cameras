@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -103,11 +104,19 @@ def _evidence() -> NvidiaReleaseEvidence:
                 for letter in "ABCDEFGH"
             },
             "suites": {
-                name: {"passed": True, "evidence": _ref(name)}
+                name: {
+                    "passed": True,
+                    "evidence": (
+                        {**_ref(name), "schema_id": "javes-real-cv-evaluation.v1"}
+                        if name in {"cached-real-cv", "cold-real-cv-evaluation"}
+                        else _ref(name)
+                    ),
+                }
                 for name in (
                     "fast-python-3.11",
                     "fast-python-3.13",
                     "cached-real-cv",
+                    "cold-real-cv-evaluation",
                     "cold-api-first-real-cv",
                     "clean-wheel-entrypoints",
                 )
@@ -142,7 +151,15 @@ def _evidence() -> NvidiaReleaseEvidence:
                 "restart_repeatable": True,
             },
             "workflow": [
-                {"name": name, "status": "PASS", "evidence": _ref(name)}
+                {
+                    "name": name,
+                    "status": "PASS",
+                    "evidence": (
+                        {**_ref(name), "schema_id": "javes-deletion-timing.v1"}
+                        if name == "retention-delete"
+                        else _ref(name)
+                    ),
+                }
                 for name in workflow
             ],
             "inspectable_artifacts": [
@@ -170,6 +187,8 @@ def _verification(evidence: NvidiaReleaseEvidence) -> EvidenceBundleVerification
                     True if reference.media_type == "application/json" else None
                 ),
                 passed=True,
+                deletion_sample_count=1 if reference.name == "retention-delete" else None,
+                deletion_max_s=30.0 if reference.name == "retention-delete" else None,
             )
             for _, reference in evidence_references(evidence)
         ],
@@ -254,14 +273,52 @@ def test_fixed_operational_thresholds_and_no_monetary_cost_gate() -> None:
     }
 
 
-def _materialize_bundle(tmp_path: Path) -> tuple[NvidiaReleaseEvidence, Path, Path]:
+def _materialize_bundle(
+    tmp_path: Path, *, deletion_seconds: int = 30
+) -> tuple[NvidiaReleaseEvidence, Path, Path]:
     bundle = tmp_path / "bundle"
     bundle.mkdir()
     evidence = _evidence()
     for _, reference in evidence_references(evidence):
         path = bundle / reference.path
         path.parent.mkdir(parents=True, exist_ok=True)
-        if reference.media_type == "application/json":
+        if reference.schema_id == "javes-deletion-timing.v1":
+            from datetime import datetime, timedelta, timezone
+
+            accepted_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            payload = json.dumps({
+                "schema_version": reference.schema_id,
+                "samples": [{
+                    "receipt_sha256": SHA,
+                    "accepted_at": accepted_at.isoformat(),
+                    "bytes_absent_at": (accepted_at + timedelta(seconds=deletion_seconds)).isoformat(),
+                }],
+            }).encode("utf-8")
+        elif reference.schema_id == "javes-real-cv-evaluation.v1":
+            cold = reference.name == "cold-real-cv-evaluation"
+            payload = json.dumps({
+                **evidence.quality.model_dump(mode="json"),
+                "schema_version": reference.schema_id,
+                "position_method_version": "observed-nearest-frame-v1",
+                "identity_method_version": "image-checkpoint-v2",
+                "reachability_method_version": "per-checkpoint-time-v2",
+                "profile_fingerprint": evidence.profile_fingerprint,
+                "extraction_cache_hits": 0 if cold else 12,
+                "extraction_cache_misses": 12 if cold else 0,
+                "identity_verification_coverage": 1.0,
+                "passed": True,
+                "manifest_valid": True,
+                "scenarios": [
+                    {
+                        "scenario_id": f"scenario-{index}",
+                        "evidence_sha256": hashlib.sha256(str(index).encode()).hexdigest(),
+                        "split": "development" if index < 8 else "holdout",
+                        "passed": True,
+                    }
+                    for index in range(12)
+                ],
+            }, sort_keys=True).encode("utf-8")
+        elif reference.media_type == "application/json":
             payload = json.dumps(
                 {"schema_version": reference.schema_id, "status": "PASS"},
                 sort_keys=True,
@@ -303,6 +360,74 @@ def test_cli_uses_built_in_policy_without_override(tmp_path: Path) -> None:
     assert run(evidence_path, bundle, output).status == "PASS"
 
 
+@pytest.mark.parametrize(("mutation", "failure"), [
+    ("reported-failure", "CV_EVALUATION_FAILED"),
+    ("unverified-identity", "CV_EVALUATION_FAILED"),
+    ("changed-metric", "CV_MEASUREMENTS_MISMATCH"),
+    ("changed-profile", "CV_PROFILE_MISMATCH"),
+    ("missing-profile", "CV_PROFILE_MISMATCH"),
+    ("missing-reachability-method", "SCHEMA_VALIDATION_FAILED"),
+    ("old-reachability-method", "SCHEMA_VALIDATION_FAILED"),
+    ("old-identity-method", "SCHEMA_VALIDATION_FAILED"),
+    ("changed-split", "CV_EVALUATION_SPLIT_MISMATCH"),
+    ("cache-miss", "CV_WARM_RUN_USED_EXTRACTION"),
+    ("changed-route", "CV_COLD_WARM_RESULTS_DIFFER"),
+])
+def test_release_cross_checks_hashed_cv_report_and_cold_warm_equivalence(
+    tmp_path: Path, mutation: str, failure: str,
+) -> None:
+    evidence, bundle, evidence_path = _materialize_bundle(tmp_path)
+    reference = evidence.suites["cached-real-cv"].evidence
+    path = bundle / reference.path
+    document = json.loads(path.read_bytes())
+    if mutation == "reported-failure":
+        document["passed"] = False
+    elif mutation == "unverified-identity":
+        document["identity_verification_coverage"] = 0.5
+    elif mutation == "changed-metric":
+        document["false_identity_rate"] = 0.2
+    elif mutation == "changed-profile":
+        document["profile_fingerprint"] = "b" * 64
+    elif mutation == "missing-profile":
+        del document["profile_fingerprint"]
+    elif mutation == "missing-reachability-method":
+        del document["reachability_method_version"]
+    elif mutation == "old-reachability-method":
+        document["reachability_method_version"] = "per-checkpoint-time-v1"
+    elif mutation == "old-identity-method":
+        document["identity_method_version"] = "image-checkpoint-v1"
+    elif mutation == "changed-split":
+        document["scenarios"][0]["split"] = "holdout"
+    elif mutation == "cache-miss":
+        document["extraction_cache_misses"] = 1
+    else:
+        document["scenarios"][0]["evidence_sha256"] = SHA
+    content = json.dumps(document).encode("utf-8")
+    path.write_bytes(content)
+    reference.sha256 = hashlib.sha256(content).hexdigest()
+    reference.size_bytes = len(content)
+    evidence_path.write_text(evidence.model_dump_json(), encoding="utf-8")
+
+    report = run(evidence_path, bundle, tmp_path / "report")
+    assert report.status == "BLOCKED"
+    assert failure in {item.detail for item in report.failures}
+
+
+@pytest.mark.parametrize("deletion_seconds", [60, 61, -1])
+def test_deletion_sla_uses_verified_physical_completion_timestamps(
+    tmp_path: Path, deletion_seconds: int
+) -> None:
+    _, bundle, evidence_path = _materialize_bundle(
+        tmp_path, deletion_seconds=deletion_seconds
+    )
+    report = run(evidence_path, bundle, tmp_path / "report")
+    assert report.status == ("PASS" if deletion_seconds == 60 else "BLOCKED")
+    check = next(item for item in report.checks if item.check_id == "operations.deletion-sla-max")
+    assert check.passed == (deletion_seconds == 60)
+    if deletion_seconds == 61:
+        assert "max=61.000000s" in check.detail
+
+
 @pytest.mark.parametrize("mutation", ["changed", "truncated", "missing"])
 def test_changed_truncated_and_missing_bytes_block_release(
     tmp_path: Path, mutation: str
@@ -342,6 +467,45 @@ def test_schema_invalid_json_and_git_mismatch_block_release(tmp_path: Path) -> N
     assert "SCHEMA_VALIDATION_FAILED" in details
     assert report.verification is not None
     assert report.verification.git_commit_failure_code == "GIT_COMMIT_MISMATCH"
+
+
+def test_release_git_verification_rejects_extra_or_modified_checkout_files(tmp_path: Path) -> None:
+    evidence, bundle, evidence_path = _materialize_bundle(tmp_path)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=checkout, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    source = checkout / "worker.py"
+    source.write_text("VERSION = 1\n", encoding="utf-8")
+    (checkout / ".gitignore").write_text("artifacts/\n", encoding="utf-8")
+    git("add", ".")
+    git("-c", "user.email=release-test@example.invalid", "-c", "user.name=Release test",
+        "-c", "commit.gpgsign=false", "commit", "-qm", "pin release input")
+    evidence.git_commit = git("rev-parse", "HEAD")
+    evidence_path.write_text(evidence.model_dump_json(), encoding="utf-8")
+    ignored = checkout / "artifacts"
+    ignored.mkdir()
+    (ignored / "report.json").write_text("{}\n", encoding="utf-8")
+
+    def validate():
+        return run(evidence_path, bundle, tmp_path / "report", verify_git_commit=True, checkout_root=checkout)
+
+    assert validate().status == "PASS"
+    addon = checkout / "untracked_worker.py"
+    addon.write_text("VERSION = 2\n", encoding="utf-8")
+    untracked = validate()
+    assert untracked.status == "BLOCKED" and untracked.verification is not None
+    assert untracked.verification.git_commit_failure_code == "GIT_CHECKOUT_DIRTY"
+    addon.unlink()
+    source.write_text("VERSION = 2\n", encoding="utf-8")
+    modified = validate()
+    assert modified.status == "BLOCKED" and modified.verification is not None
+    assert modified.verification.git_commit_failure_code == "GIT_CHECKOUT_DIRTY"
 
 
 def test_path_traversal_duplicates_and_symlink_escape_are_rejected(

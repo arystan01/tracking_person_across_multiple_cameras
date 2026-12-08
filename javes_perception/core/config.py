@@ -32,6 +32,7 @@ class PerceptionSettings(BaseModel):
     device: str = "auto"
     sample_fps: float = Field(default=5.0, gt=0.0)
     track_lost_buffer_s: float = Field(default=8.0, gt=0.0)
+    tracklet_gap_s: float = Field(default=2.0, gt=0.0)
     det_conf: float = 0.1
     imgsz: int = 640
     min_track_frames: int = 3

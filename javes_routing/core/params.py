@@ -10,6 +10,7 @@ class RoutingParams(BaseModel):
     p_det: float = Field(default=0.85, ge=0.0, le=1.0)
     merge_gap_s: float = Field(default=10.0, ge=0.0)
     observed_gap_s: float = Field(default=2.0, ge=0.0)
+    review_same_camera_reacquisition: bool = False
     gap_bridge_max_s: float = Field(default=10.0, gt=0.0)
     max_gap_s: float = Field(default=2400.0, gt=0.0)
     historical_shell_s: float = Field(default=300.0, gt=0.0)
@@ -22,6 +23,7 @@ class RoutingParams(BaseModel):
     overlap_time_tolerance_s: float = Field(default=1.0, ge=0.0)
     overlap_position_tolerance_m: float = Field(default=0.75, gt=0.0)
     anchor_probe_window_s: float = Field(default=5.0, gt=0.0)
+    probe_anchor_without_overlap: bool = False
     max_walk_snap_m: float = Field(default=3.0, gt=0.0)
     walk_alternative_limit: int = Field(default=3, ge=0)
     reachable_time_step_s: float = Field(default=0.5, gt=0.0)
@@ -48,9 +50,10 @@ class RoutingParams(BaseModel):
     group_corr: float = 0.7
     min_coverage: float = 0.5
     quiet_window_s: float = 120.0
-    crowd_penalty_k: float = 0.3
-    confirm_after_n: int = 2
-    manual_time_sigma_s: float = 120.0
+    crowd_review_enabled: bool = False
+    crowd_penalty_k: float = Field(default=0.3, ge=0.0)
+    confirm_after_n: int = Field(default=2, ge=1)
+    manual_time_sigma_s: float = Field(default=120.0, gt=0.0, le=600.0)
     profiles: dict[str, dict[str, float]] = Field(default_factory=lambda: {
         "ADULT": {"tmin_k": 1.0, "ttyp_k": 1.0, "tmax_k": 1.0},
         "CHILD": {"tmin_k": 0.6, "ttyp_k": 1.0, "tmax_k": 1.6},

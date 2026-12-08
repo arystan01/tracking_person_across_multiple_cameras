@@ -4,7 +4,8 @@ import hashlib
 import json
 import secrets
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from datetime import datetime, timedelta, timezone
 from fastapi import (
     Depends,
     FastAPI,
@@ -20,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from javes_contracts import (
+    ActorView,
     AuditExportManifest,
     AuditExportRequest,
     CaseCommandBody,
@@ -48,6 +50,8 @@ from javes_contracts import (
     WorkerTaskResultRequest,
 )
 from javes_contracts.conventions import classify_problem
+from javes_contracts.boundary import CaseWindow
+from javes_contracts.routing import ManualSighting
 from javes_main.application import (
     Actor,
     AuditExportService,
@@ -92,6 +96,15 @@ from javes_security import RotationWindow
 from javes_main.application.reference_uploads import MAX_UPLOAD_BYTES
 
 
+# These are the usable whole seconds of the two pinned NVIDIA recordings.
+_NVIDIA_RECORDINGS = {
+    ("nvidia-mtmc-4cam", "nvidia-4cam-v1"): ("NVIDIA Warehouse · 4 cameras", 60),
+    ("nvidia-mtmc-12cam", "nvidia-12cam-v1"): ("NVIDIA Warehouse · 12 cameras", 20),
+    ("nvidia-mtmc-12cam", "nvidia-12cam-v2"): ("NVIDIA Warehouse · 12 cameras", 20),
+}
+_NVIDIA_TIMELINE_ORIGIN = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
 async def _idempotency(
     value: str | None = Header(default=None, alias="idempotency-key")
 ) -> str:
@@ -111,7 +124,7 @@ def create_app(
     auth: AuthService,
     scheduler: SchedulerRunner | None = None,
     run_fake_jobs_inline: bool = False,
-    worker_tokens: dict[str, str | Iterable[str] | RotationWindow] | None = None,
+    worker_tokens: Mapping[str, str | Iterable[str] | RotationWindow] | None = None,
     worker_lease_secret: str | None = None,
     worker_lease_secret_previous: str | None = None,
     worker_lease_secret_previous_valid_until=None,
@@ -460,7 +473,7 @@ def create_app(
             access_token=result.access_token,
             token_type=result.token_type,
             expires_at=result.expires_at,
-            user=actor_view(result.actor),
+            user=ActorView.model_validate(actor_view(result.actor)),
         )
 
     @app.get("/v1/auth/me")
@@ -481,18 +494,19 @@ def create_app(
         idempotency_key: str = Depends(_idempotency),
         actor: Actor = Depends(current_actor),
     ) -> Response:
+        def update_password() -> dict[str, str]:
+            auth.change_own_password(
+                actor,
+                current_password=body.current_password,
+                new_password=body.new_password,
+            )
+            return {"user_id": actor.user_id}
+
         iam_idempotency(
             idempotency_key,
             "change-password",
             {"user_id": actor.user_id, "new_password": body.new_password},
-            lambda: (
-                auth.change_own_password(
-                    actor,
-                    current_password=body.current_password,
-                    new_password=body.new_password,
-                )
-                or {"user_id": actor.user_id}
-            ),
+            update_password,
         )
         return Response(status_code=204)
 
@@ -672,15 +686,20 @@ def create_app(
                 )
                 for camera in sorted(graph.cameras.values(), key=lambda item: item.id)
             ]
+            display_name, seconds = _NVIDIA_RECORDINGS.get((site_id, site_version), (site_id, 0))
             values.append(
                 SiteCatalogEntry(
                     site_id=site_id,
                     site_version=site_version,
-                    display_name=site_id,
+                    display_name=display_name,
                     timezone=graph.timezone,
                     checksum=checksum,
                     cameras=cameras,
                     zones=sorted({item.zone for item in graph.cameras.values() if item.zone}),
+                    recording_window=CaseWindow(
+                        start=_NVIDIA_TIMELINE_ORIGIN,
+                        end=_NVIDIA_TIMELINE_ORIGIN + timedelta(seconds=seconds),
+                    ) if seconds else None,
                 )
             )
         return values
@@ -812,6 +831,23 @@ def create_app(
             media_type=mime_type,
             headers={"cache-control": "no-store"},
         )
+
+    @app.post("/v1/cases/{case_id}/manual-sightings", response_model=CaseView)
+    async def manual_sighting(
+        case_id: str,
+        body: ManualSighting,
+        idempotency_key: str = Depends(_idempotency),
+        actor: Actor = Depends(current_actor),
+    ) -> CaseView:
+        require_permission(actor, "case.review")
+        view = manager.report_manual_sighting(
+            case_id, body, operator_id=actor.user_id, idempotency_key=idempotency_key,
+        )
+        if run_fake_jobs_inline:
+            assert scheduler is not None
+            scheduler.routing.drain()
+            view = manager.get_view(case_id)
+        return view
 
     @app.post("/v1/cases/{case_id}/decisions", response_model=CaseView)
     async def decision(

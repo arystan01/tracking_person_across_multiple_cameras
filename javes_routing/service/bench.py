@@ -5,9 +5,20 @@ import argparse
 import csv
 import statistics
 from pathlib import Path
+from typing import TypedDict
 
 from javes_routing.service.demo import run_demo
 from javes_routing.core.sim.config import SimParams
+
+
+class _BenchmarkRow(TypedDict):
+    scenario: str
+    variant: str
+    seed: int
+    found: int
+    rounds: int
+    smart_camera_minutes: float
+    batch_camera_minutes: float
 
 
 def _variant_scenario(scenario: str) -> str:
@@ -25,7 +36,7 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, default=20)
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()
-    rows: list[dict[str, object]] = []
+    rows: list[_BenchmarkRow] = []
     for seed in range(arguments.seeds):
         if arguments.scenario == "grid25":
             n_cameras = 25

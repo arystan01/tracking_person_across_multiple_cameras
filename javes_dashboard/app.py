@@ -49,6 +49,7 @@ _ALLOWED_CONTROLS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("GET", r"^/v1/cases/[^/]+/routes/\d+/[^/]+\.svg$"),
         ("GET", r"^/v1/cases/[^/]+/candidates/[^/]+/thumbnails/\d+$"),
         ("GET", r"^/v1/cases/[^/]+/decisions$"),
+        ("POST", r"^/v1/cases/[^/]+/manual-sightings$"),
         ("POST", r"^/v1/cases/[^/]+/decisions$"),
         ("POST", r"^/v1/cases/[^/]+/decisions/[^/]+/revoke$"),
         ("GET", r"^/v1/cases/[^/]+/legal-holds$"),

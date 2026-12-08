@@ -36,6 +36,75 @@
       "title": "Ambiguity",
       "type": "object"
     },
+    "Candidate": {
+      "additionalProperties": false,
+      "properties": {
+        "association_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Association Id"
+        },
+        "calibration_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Calibration Version"
+        },
+        "cosine": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cosine"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "score": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Score",
+          "type": "number"
+        },
+        "tracklet_id": {
+          "title": "Tracklet Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tracklet_id",
+        "score"
+      ],
+      "title": "Candidate",
+      "type": "object"
+    },
     "Estimate": {
       "additionalProperties": false,
       "properties": {
@@ -384,6 +453,100 @@
       "title": "HypothesisStatus",
       "type": "string"
     },
+    "ManualSighting": {
+      "additionalProperties": false,
+      "properties": {
+        "camera_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera Id"
+        },
+        "confidence": {
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "node_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node Id"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "sighting_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Sighting Id",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "WITNESS",
+            "SECURITY_STAFF"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "uncertainty_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 600.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uncertainty S"
+        },
+        "zone_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone Id"
+        }
+      },
+      "required": [
+        "sighting_id",
+        "observed_at",
+        "confidence",
+        "source"
+      ],
+      "title": "ManualSighting",
+      "type": "object"
+    },
     "MapPosition": {
       "additionalProperties": false,
       "properties": {
@@ -537,6 +700,88 @@
         "t_to"
       ],
       "title": "ProbeRequest",
+      "type": "object"
+    },
+    "ProbeResult": {
+      "additionalProperties": false,
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/Candidate"
+          },
+          "title": "Candidates",
+          "type": "array"
+        },
+        "coverage_ratio": {
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Coverage Ratio",
+          "type": "number"
+        },
+        "error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Code"
+        },
+        "n_tracklets_total": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Tracklets Total"
+        },
+        "probe_id": {
+          "title": "Probe Id",
+          "type": "string"
+        },
+        "processed_duration_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Processed Duration S"
+        },
+        "status": {
+          "$ref": "#/$defs/ProbeStatus"
+        },
+        "stream_closed": {
+          "default": false,
+          "title": "Stream Closed",
+          "type": "boolean"
+        },
+        "tracklets": {
+          "items": {
+            "$ref": "#/$defs/Tracklet"
+          },
+          "title": "Tracklets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "probe_id",
+        "status"
+      ],
+      "title": "ProbeResult",
       "type": "object"
     },
     "ProbeStatus": {
@@ -959,7 +1204,8 @@
         "INFERRED",
         "SEARCH_AREA",
         "LAST_POSITION",
-        "CAMERAS"
+        "CAMERAS",
+        "MANUAL_SIGHTINGS"
       ],
       "title": "RouteLayer",
       "type": "string"
@@ -1144,6 +1390,13 @@
           "title": "Confirmed Tracklet Ids",
           "type": "array"
         },
+        "deferred_finite_results": {
+          "items": {
+            "$ref": "#/$defs/ProbeResult"
+          },
+          "title": "Deferred Finite Results",
+          "type": "array"
+        },
         "done": {
           "default": false,
           "title": "Done",
@@ -1160,6 +1413,14 @@
           "default": 0,
           "title": "Id Counter",
           "type": "integer"
+        },
+        "manual_sightings": {
+          "items": {
+            "$ref": "#/$defs/ManualSighting"
+          },
+          "maxItems": 32,
+          "title": "Manual Sightings",
+          "type": "array"
         },
         "mode": {
           "$ref": "#/$defs/SearchMode",
@@ -1346,6 +1607,13 @@
         "mode": {
           "$ref": "#/$defs/SearchMode"
         },
+        "needs_review": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Needs Review",
+          "type": "array"
+        },
         "probes": {
           "items": {
             "$ref": "#/$defs/ProbeRequest"
@@ -1393,6 +1661,207 @@
       ],
       "title": "StopReason",
       "type": "string"
+    },
+    "Tracklet": {
+      "additionalProperties": false,
+      "properties": {
+        "bbox_first": {
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Bbox First",
+          "type": "array"
+        },
+        "bbox_last": {
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Bbox Last",
+          "type": "array"
+        },
+        "camera": {
+          "title": "Camera",
+          "type": "string"
+        },
+        "case_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Case Id"
+        },
+        "clip_ref": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clip Ref"
+        },
+        "clipped_in": {
+          "default": false,
+          "title": "Clipped In",
+          "type": "boolean"
+        },
+        "clipped_out": {
+          "default": false,
+          "title": "Clipped Out",
+          "type": "boolean"
+        },
+        "crop_paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Crop Paths",
+          "type": "array"
+        },
+        "embedding_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Embedding Path"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "open": {
+          "default": false,
+          "title": "Open",
+          "type": "boolean"
+        },
+        "probe_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Probe Id"
+        },
+        "t_in": {
+          "format": "date-time",
+          "title": "T In",
+          "type": "string"
+        },
+        "t_out": {
+          "format": "date-time",
+          "title": "T Out",
+          "type": "string"
+        },
+        "trajectory": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/TrajectoryPoint"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trajectory"
+        }
+      },
+      "required": [
+        "id",
+        "camera",
+        "t_in",
+        "t_out",
+        "bbox_first",
+        "bbox_last"
+      ],
+      "title": "Tracklet",
+      "type": "object"
+    },
+    "TrajectoryPoint": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "x_px": {
+          "title": "X Px",
+          "type": "number"
+        },
+        "y_px": {
+          "title": "Y Px",
+          "type": "number"
+        }
+      },
+      "required": [
+        "timestamp",
+        "x_px",
+        "y_px"
+      ],
+      "title": "TrajectoryPoint",
+      "type": "object"
     },
     "Transition": {
       "additionalProperties": false,
@@ -1622,6 +2091,12 @@
           "title": "Clipped Out",
           "type": "boolean"
         },
+        "competing_candidates": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Competing Candidates",
+          "type": "integer"
+        },
         "entry_edges": {
           "items": {
             "type": "string"
@@ -1677,6 +2152,13 @@
           ],
           "title": "Source",
           "type": "string"
+        },
+        "source_probe_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Probe Ids",
+          "type": "array"
         },
         "t_in": {
           "format": "date-time",

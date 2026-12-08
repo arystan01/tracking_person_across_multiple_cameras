@@ -19,7 +19,7 @@ def main() -> None:
     import uvicorn
 
     try:
-        uvicorn.run(app, host=args.host, port=args.port)
+        uvicorn.run(app, host=args.host, port=args.port, access_log=False)
     finally:
         shutdown_telemetry()
 

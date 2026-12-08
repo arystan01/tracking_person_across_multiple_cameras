@@ -12,12 +12,15 @@ from javes_contracts import (
     OutsideDef,
     ProbeResult,
     ProbeRequest,
+    ProbedWindow,
     SearchMode,
+    SearchState,
     SiteGraph,
     Tracklet,
 )
 from javes_routing.core.params import RoutingParams
 from javes_routing.core.step import init_state, step
+from javes_routing.core.expand import _covered
 from javes_routing.core.frontier import clamp_probe_to_shell
 
 
@@ -59,6 +62,17 @@ def test_legacy_out_of_window_result_is_not_negative_case_evidence():
     assert state.unobserved_windows == []
     assert state.probed_windows == []
     assert state.search_frontier.required_probe_ids == []
+
+
+def test_terminal_partial_window_can_be_narrowed_without_reissuing_exact_attempt():
+    state = historical_state(outside_graph(), RoutingParams())
+    end = T0 + timedelta(seconds=20)
+    state.probed_windows = [ProbedWindow(
+        probe_id="partial", camera="B", t_from=T0, t_to=end,
+        status="DONE", coverage_ratio=0.3, found=False,
+    )]
+    assert _covered(state, "B", T0, end)
+    assert not _covered(state, "B", T0 + timedelta(seconds=1), end)
 
 
 def outside_graph(*, two_destinations: bool = False) -> SiteGraph:
@@ -128,6 +142,73 @@ def done(probe, *, coverage_ratio: float = 1.0) -> ProbeResult:
         coverage_ratio=coverage_ratio,
         processed_duration_s=duration,
     )
+
+
+def test_cameras_for_one_finite_interval_update_the_beam_together() -> None:
+    graph = outside_graph(two_destinations=True)
+    params = RoutingParams(K=2, max_retries=0)
+    end = T0 + timedelta(seconds=60)
+    state = historical_state(graph, params, window_end=end)
+    state.pending_probes = [
+        ProbeRequest(probe_id=camera, camera=camera, t_from=T0, t_to=end)
+        for camera in ("B", "C")
+    ]
+    detection = Tracklet(
+        id="sighting", camera="B", probe_id="B",
+        t_in=T0 + timedelta(seconds=25), t_out=T0 + timedelta(seconds=30),
+        bbox_first=(0, 0, 20, 40), bbox_last=(0, 0, 20, 40),
+    )
+    found = ProbeResult(
+        probe_id="B", status="DONE", tracklets=[detection],
+        candidates=[Candidate(tracklet_id=detection.id, score=0.95)],
+    )
+    failed = ProbeResult(probe_id="C", status="TIMEOUT", coverage_ratio=0.0)
+
+    def finish(first, second):
+        intermediate = step(state, [first, first], graph, Anchors(), params, end)
+        assert intermediate.state.deferred_finite_results == [first]
+        assert intermediate.state.probed_windows == []
+        assert intermediate.probes == []
+        restored = SearchState.model_validate_json(intermediate.state.model_dump_json())
+        return step(restored, [second], graph, Anchors(), params, end)
+
+    result = finish(found, failed)
+    assert result.model_dump_json() == finish(failed, found).model_dump_json()
+    assert result.state.deferred_finite_results == []
+    assert any(visit.tracklet_ids == [detection.id] for visit in result.best.visits)
+    assert any(window["reason"] == "TIMEOUT" for window in result.state.unobserved_windows)
+    assert state.deferred_finite_results == []
+
+    buffered = step(state, [found], graph, Anchors(), params, end)
+    closed = step(buffered.state, [], graph, Anchors(operator_closed=True), params, end)
+    assert closed.done and not closed.state.pending_probes
+    assert closed.state.deferred_finite_results == []
+    assert any(visit.tracklet_ids == [detection.id] for visit in closed.best.visits)
+
+
+def test_open_probe_results_are_applied_while_finite_cameras_wait() -> None:
+    graph = outside_graph(two_destinations=True)
+    params = RoutingParams(K=3)
+    end = T0 + timedelta(seconds=60)
+    state = historical_state(graph, params)
+    state.pending_probes = [
+        ProbeRequest(probe_id=camera, camera=camera, t_from=T0, t_to=end)
+        for camera in ("B", "C")
+    ] + [ProbeRequest(probe_id="live", camera="A", t_from=T0, t_to=None)]
+    live = ProbeResult(probe_id="live", status="DONE", processed_duration_s=20)
+    finite = done(state.pending_probes[0])
+    result = step(state, [finite, live], graph, Anchors(), params, end)
+    assert result.state.deferred_finite_results == [finite]
+    assert {window.probe_id for window in result.state.probed_windows} == {"live"}
+
+    budget_stop = step(
+        state, [finite, live], graph, Anchors(),
+        params.model_copy(update={"camera_minute_budget": 0.1}), end,
+    )
+    assert budget_stop.done
+    assert budget_stop.stop_reason == "BUDGET_SPENT"
+    assert not budget_stop.state.deferred_finite_results
+    assert {window.probe_id for window in budget_stop.state.probed_windows} == {"B", "live"}
 
 
 def test_ten_day_old_last_known_searches_finite_shells_before_max_gap() -> None:

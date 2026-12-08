@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from javes_archive import NvidiaArchiveManifest, NvidiaArchiveRegistry
 from javes_archive.api import create_nvidia_archive_app
-from javes_contracts import VideoAvailability, VideoSegmentRequest
+from javes_contracts import VideoAvailability, VideoSegmentRequest, VideoSegmentResult
 from javes_contracts.acceptance import check_video_segment_result
 from tests.support.real_cv_e2e import SyncASGIClient
 
@@ -55,6 +55,38 @@ def test_manifest_pins_all_sources_and_verifies_real_checksums() -> None:
         for path in sorted((FIXTURE / "videos").glob("*.mp4"))
     }
     assert after == before
+
+
+def test_archive_keeps_overlapping_camera_ids_isolated_by_site() -> None:
+    parent = FIXTURE.parent
+    twelve = NvidiaArchiveRegistry(FIXTURE, object_root=parent)
+    four = NvidiaArchiveRegistry(parent / "mtmc_4cam", verify=True, object_root=parent)
+    api = SyncASGIClient(create_nvidia_archive_app(
+        twelve, additional_registries=[four], service_token="archive-secret",
+    ), base_url="http://archive")
+    headers = {"authorization": "Bearer archive-secret"}
+    request = _request("Cam001", 3, 4)
+
+    def resolve(site_id: str | None) -> VideoSegmentResult:
+        response = api.post("/v1/video-segments", headers=headers, json={
+            **request.model_dump(mode="json"), "site_id": site_id,
+        })
+        assert response.status_code == 200
+        return VideoSegmentResult.model_validate(response.json())
+
+    old_case, case_four = resolve(None), resolve(four.site_id)
+    assert old_case == resolve(twelve.site_id)
+    assert old_case.source_ref is not None and case_four.source_ref is not None
+    assert old_case.source_ref.object_key == "mtmc_12cam/videos/Warehouse_Synthetic_Cam001.mp4"
+    assert case_four.source_ref.object_key == "mtmc_4cam/videos/Warehouse_Synthetic_Cam001.mp4"
+    assert old_case.source_ref.sha256 != case_four.source_ref.sha256
+    assert resolve("unknown-site").error_code == "SITE_UNKNOWN"
+
+    response = api.post("/v1/video-segments", headers=headers, json={
+        **request.model_dump(mode="json"), "site_id": four.site_id, "camera_id": "Cam012",
+    })
+    assert response.json()["error_code"] == "CAMERA_UNKNOWN"
+    assert len(api.get("/internal/v1/archive/inspect?site_id=nvidia-mtmc-4cam", headers=headers).json()["cameras"]) == 4
 
 
 def test_exact_partial_open_unavailable_and_stable_source_reference() -> None:

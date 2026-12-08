@@ -13,10 +13,13 @@ from javes_telemetry import configure_telemetry, shutdown_telemetry
 def run_scheduler_once(system) -> dict[str, int]:
     manager = system.manager
     now = manager.clock.now()
+    manager.recover_expired_probe_leases()
     heartbeats = 0
+    probe_expiries = 0
     for case in manager.repository.list_cases(
         lifecycles={CaseLifecycle.SEARCHING.value}
     ):
+        probe_expiries += manager.expire_due_probe_jobs(case.request.case_id)
         if case.next_heartbeat_at is not None and case.next_heartbeat_at <= now:
             manager.heartbeat(case.request.case_id)
             heartbeats += 1
@@ -25,6 +28,7 @@ def run_scheduler_once(system) -> dict[str, int]:
     routing = system.routing_dispatcher.run_once(limit=100)
     return {
         "heartbeats": heartbeats,
+        "probe_expiries": probe_expiries,
         "retention_expiries": retention_expiries,
         "reference_upload_expiries": reference_upload_expiries,
         "routing_completed": routing.completed,

@@ -6,7 +6,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from javes_contracts import TargetGalleryResult, WorkerTaskResultRequest
+from javes_contracts import ProbeResult, TargetGalleryResult, WorkerTaskResultRequest
 
 
 class PerceptionStateStore:
@@ -70,15 +70,6 @@ class PerceptionStateStore:
         value = datetime.fromisoformat(str(row[0]))
         return value.astimezone(timezone.utc)
 
-    def save_checkpoint(self, job_id: str, processed_until: datetime) -> None:
-        value = processed_until.astimezone(timezone.utc).isoformat()
-        self.connection.execute(
-            "INSERT INTO open_checkpoints(job_id, processed_until) VALUES (?, ?) "
-            "ON CONFLICT(job_id) DO UPDATE SET processed_until = excluded.processed_until",
-            (job_id, value),
-        )
-        self.connection.commit()
-
     def task_result(
         self, task_id: str
     ) -> tuple[str, WorkerTaskResultRequest] | None:
@@ -106,9 +97,7 @@ class PerceptionStateStore:
         )
         self.connection.commit()
 
-    def open_result(self, job_id: str):
-        from javes_contracts import ProbeResult
-
+    def open_result(self, job_id: str) -> ProbeResult | None:
         row = self.connection.execute(
             "SELECT result_json FROM open_results WHERE job_id = ?", (job_id,)
         ).fetchone()
@@ -116,10 +105,19 @@ class PerceptionStateStore:
             return None
         return ProbeResult.model_validate_json(row[0])
 
-    def save_open_result(self, job_id: str, result) -> None:
-        self.connection.execute(
-            "INSERT INTO open_results(job_id, result_json) VALUES (?, ?) "
-            "ON CONFLICT(job_id) DO UPDATE SET result_json = excluded.result_json",
-            (job_id, result.model_dump_json(by_alias=True)),
-        )
-        self.connection.commit()
+    def save_open_progress(
+        self, job_id: str, processed_until: datetime, result: ProbeResult
+    ) -> None:
+        value = processed_until.astimezone(timezone.utc).isoformat()
+        payload = result.model_dump_json(by_alias=True)
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO open_checkpoints(job_id, processed_until) VALUES (?, ?) "
+                "ON CONFLICT(job_id) DO UPDATE SET processed_until = excluded.processed_until",
+                (job_id, value),
+            )
+            self.connection.execute(
+                "INSERT INTO open_results(job_id, result_json) VALUES (?, ?) "
+                "ON CONFLICT(job_id) DO UPDATE SET result_json = excluded.result_json",
+                (job_id, payload),
+            )

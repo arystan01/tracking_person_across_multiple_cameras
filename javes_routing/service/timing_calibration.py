@@ -13,7 +13,7 @@ from typing import Sequence
 
 import yaml
 
-from javes_contracts import SiteGraph
+from javes_contracts import EdgeDef, SiteGraph
 from javes_routing.core.params import RoutingParams
 
 from .config_loader import load_routing_params
@@ -23,24 +23,6 @@ from .site_loader import load_site
 def _percentile95(values: list[float]) -> float:
     ordered = sorted(values)
     return ordered[max(math.ceil(len(ordered) * 0.95) - 1, 0)]
-
-
-def _shortest_timing_path(graph: SiteGraph, source: str, target: str, limit: int = 5):
-    paths: list[list] = []
-
-    def visit(node: str, path: list, seen: set[str]) -> None:
-        if len(path) > limit:
-            return
-        if node == target and path:
-            paths.append(path)
-            return
-        for edge in sorted(graph.get_edges_from(node), key=lambda item: item.id):
-            if edge.target in seen:
-                continue
-            visit(edge.target, [*path, edge], {*seen, edge.target})
-
-    visit(source, [], {source})
-    return min(paths, key=lambda path: (sum(edge.t_typ for edge in path), [edge.id for edge in path])) if paths else []
 
 
 def fit_development_timing(
@@ -54,16 +36,19 @@ def fit_development_timing(
     if min_samples < 2:
         raise ValueError("timing calibration requires at least two independent samples")
     manifest = json.loads(manifest_bytes)
-    samples: dict[str, list[float]] = defaultdict(list)
+    samples: dict[str, dict[str, set[float]]] = defaultdict(lambda: defaultdict(set))
     scenario_ids: list[str] = []
-    edges_by_pair: dict[tuple[str, str], list] = defaultdict(list)
+    edges_by_pair: dict[tuple[str, str], list[EdgeDef]] = defaultdict(list)
     for edge in graph.edges:
         edges_by_pair[(edge.source, edge.target)].append(edge)
     for scenario in manifest.get("scenarios", []):
         if scenario.get("quarantined") or scenario.get("split") != "development":
             continue
-        scenario_ids.append(str(scenario["id"]))
-        sightings = scenario.get("oracle", {}).get("sightings", [])
+        scenario_id = str(scenario["id"])
+        scenario_ids.append(scenario_id)
+        oracle = scenario.get("oracle", {})
+        identity = str(oracle.get("global_identity") or scenario_id)
+        sightings = oracle.get("sightings", [])
         for sighting in sightings:
             later = [
                 candidate
@@ -77,20 +62,17 @@ def fit_development_timing(
             pair = (str(sighting["camera_id"]), str(following["camera_id"]))
             duration = float(following["t_in_s"]) - float(sighting["t_out_s"])
             direct = edges_by_pair.get(pair, [])
-            path = (
-                [min(direct, key=lambda item: (item.t_typ, item.id))]
-                if direct
-                else _shortest_timing_path(graph, pair[0], pair[1])
-            )
-            if not path or duration < sum(edge.t_min for edge in path):
+            # Sightings provide endpoint times only. A path with hidden hops
+            # or parallel corridors does not identify the edge used.
+            if len(direct) != 1:
                 continue
-            total_typ = sum(edge.t_typ for edge in path)
-            for edge in path:
-                allocated = duration * edge.t_typ / total_typ
-                samples[edge.id].append(max(edge.t_min, allocated))
+            edge = direct[0]
+            if edge.via is None and math.isfinite(duration) and duration >= edge.t_min:
+                samples[edge.id][identity].add(duration)
     overrides: dict[str, dict[str, float]] = {}
     edges_by_id = {edge.id: edge for edge in graph.edges}
-    for edge_id, values in sorted(samples.items()):
+    for edge_id, by_identity in sorted(samples.items()):
+        values = [median(values) for values in by_identity.values()]
         if len(values) < min_samples:
             continue
         edge = edges_by_id[edge_id]

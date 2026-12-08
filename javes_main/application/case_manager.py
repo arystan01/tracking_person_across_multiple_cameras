@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from javes_contracts import (
@@ -89,6 +89,7 @@ from javes_contracts.acceptance import (
     check_cut_result,
     check_export_result,
 )
+from javes_contracts.routing import ManualSighting
 
 
 logger = logging.getLogger(__name__)
@@ -843,7 +844,6 @@ class CaseManager:
             anchors = anchors.model_copy(update={
                 "confirm": sorted(confirmed & seen_tracklets),
                 "reject": sorted(rejected),
-                "review_only": False,
                 "operator_closed": False,
                 "replay_evidence_only": True,
             })
@@ -1277,6 +1277,7 @@ class CaseManager:
                 case_id, kinds={CaseDataKind.ROUTING_INPUT.value}
             )
         )
+        deferred_results = case.routing_state.deferred_finite_results
         evidence_resources: list[RetentionResource] = []
 
         for result in probe_results:
@@ -1398,7 +1399,9 @@ class CaseManager:
                 occurred_at=now,
             )
 
-        clip_commands = self._clip_hold_commands(case, probe_results)
+        # A route may first accept a clip-worthy sighting when a later camera
+        # completes the interval, or when closing flushes the finite batch.
+        clip_commands = self._clip_hold_commands(case, [*deferred_results, *probe_results])
         with self.repository.transaction():
             saved = self.repository.save(case, expected_revision)
             if route_changed:
@@ -1587,6 +1590,7 @@ class CaseManager:
                 payload=PerceptionProbeJob(
                     job_id=job_id,
                     case_id=case.request.case_id,
+                    site_id=case.request.site_id,
                     target_gallery_ref=case.gallery_ref,
                     probe=probe,
                     deadline=(
@@ -1660,6 +1664,7 @@ class CaseManager:
                         candidate_id=candidate.id,
                         tracklet_id=tracklet.id,
                         camera_id=tracklet.camera,
+                        site_id=case.request.site_id,
                         t_from=clip_from,
                         t_to=clip_to,
                         padding_before_s=max(0.0, (tracklet.t_in - clip_from).total_seconds()),
@@ -1671,7 +1676,7 @@ class CaseManager:
 
     def submit_probe_result(self, job_id: str, result: ProbeResult) -> CaseView:
         with self.repository.transaction():
-            job = self.repository.get_job(job_id)
+            job = self.repository.get_job(job_id, for_update=True)
             if result.probe_id != job.payload.probe.probe_id:
                 raise ValueError("ProbeResult probe_id does not match job")
             clean_result = self._sanitize_probe_result(job, result)
@@ -1793,11 +1798,64 @@ class CaseManager:
             deep=True,
         )
 
+    def recover_expired_probe_leases(self) -> None:
+        """Publish terminal lease exhaustion in the same transaction as recovery."""
+        with self.repository.transaction():
+            jobs = self.repository.reclaim_expired_jobs(now=self.clock.now())
+            for job in jobs:
+                if job.state == JobState.UNAVAILABLE:
+                    self.submit_probe_result(
+                        job.job_id,
+                        ProbeResult(
+                            probe_id=job.payload.probe.probe_id,
+                            status=ProbeStatus.UNAVAILABLE,
+                            coverage_ratio=0.0,
+                            error_code="LEASE_ATTEMPTS_EXHAUSTED",
+                        ),
+                    )
+
+    def expire_due_probe_jobs(self, case_id: str) -> int:
+        """Close finite probes whose deadline passed while workers were unavailable."""
+        deadline_states = {JobState.PENDING, JobState.LEASED}
+        candidates = self.repository.list_jobs(
+            case_id, states={*deadline_states, JobState.UNAVAILABLE},
+        )
+        now = self.clock.now()
+        expired = 0
+        for candidate in candidates:
+            abandoned = candidate.state == JobState.UNAVAILABLE
+            deadline = candidate.payload.deadline
+            if candidate.result_fingerprints and candidate.state != JobState.LEASED:
+                continue
+            if not abandoned and (deadline is None or deadline > now):
+                continue
+            with self.repository.transaction():
+                job = self.repository.get_job(candidate.job_id, for_update=True)
+                abandoned = job.state == JobState.UNAVAILABLE and not job.result_fingerprints
+                overdue = (
+                    job.state in deadline_states
+                    and job.payload.deadline is not None
+                    and job.payload.deadline <= now
+                )
+                if not (abandoned or overdue):
+                    continue
+                self.submit_probe_result(
+                    job.job_id,
+                    ProbeResult(
+                        probe_id=job.payload.probe.probe_id,
+                        status=ProbeStatus.UNAVAILABLE if abandoned else ProbeStatus.TIMEOUT,
+                        coverage_ratio=0.0,
+                        error_code="LEASE_ATTEMPTS_EXHAUSTED" if abandoned else "JOB_DEADLINE_EXPIRED",
+                    ),
+                )
+                expired += 1
+        return expired
+
     def run_pending_jobs(
         self, case_id: str | None = None, *, limit: int | None = None
     ) -> list[str]:
         now = self.clock.now()
-        self.repository.reclaim_expired_jobs(now=now)
+        self.recover_expired_probe_leases()
         jobs = self.repository.claim_jobs(
             worker_id="in-process-perception",
             now=now,
@@ -1972,10 +2030,10 @@ class CaseManager:
                 )
                 return self.get_view(case_id)
             anchors = Anchors(
-                confirm_tracklet_ids=(
+                confirm=(
                     [body.tracklet_id] if body.decision == "CONFIRM" else []
                 ),
-                reject_tracklet_ids=(
+                reject=(
                     [body.tracklet_id] if body.decision == "REJECT" else []
                 ),
             )
@@ -2070,6 +2128,52 @@ class CaseManager:
             )
         return self.get_view(case_id)
 
+    def report_manual_sighting(
+        self, case_id: str, report: ManualSighting, *, operator_id: str, idempotency_key: str,
+    ) -> CaseView:
+        storage_key = f"case:{case_id}:manual-sighting:{operator_id}:{idempotency_key}"
+        payload = {"report": report.model_dump(mode="json"), "operator_id": operator_id}
+        fingerprint = _fingerprint(payload)
+        if self._idempotent_response(storage_key, fingerprint) is not None:
+            return self.get_view(case_id)
+        case = self.repository.get(case_id)
+        graph = self.sites.get_graph(case.request.site_id, case.request.site_version)
+        if not report.location_nodes(graph):
+            raise ValueError("manual sighting has no location in the pinned site")
+        with self.repository.transaction():
+            self.repository.lock_idempotency(storage_key)
+            if self._idempotent_response(storage_key, fingerprint) is not None:
+                return self.get_view(case_id)
+            case = self.repository.get(case_id)
+            if case.lifecycle not in {CaseLifecycle.SEARCHING, CaseLifecycle.CLOSED}:
+                raise ValueError("manual sightings require a searching or closed case")
+            if case.routing_state is None:
+                raise ValueError("case requires an existing routing state")
+            now = self.clock.now()
+            if (
+                report.observed_at > now
+                or not case.request.window.start <= report.observed_at < case.request.window.end
+            ):
+                raise ValueError("manual sighting must be in the elapsed part of the case window")
+            reports = self.repository.list_case_data(case_id, kinds={CaseDataKind.MANUAL_SIGHTING.value})
+            previous = next((item for item in reports if item.record_id == report.sighting_id), None)
+            if previous is not None and previous.payload != payload:
+                raise ValueError("sighting_id already belongs to a different report")
+            if previous is None:
+                if len(reports) >= 32:
+                    raise ValueError("case already contains 32 manual sightings")
+                case.updated_at = now
+                self.repository.save(case, case.revision)
+                self._record_case_data(case_id, CaseDataKind.MANUAL_SIGHTING, report.sighting_id, payload)
+                self._enqueue_routing(
+                    case_id, "MANUAL_SIGHTING", f"manual-sighting:{report.sighting_id}",
+                    anchors=Anchors(manual_sightings=[report]),
+                )
+                self._event(case_id, "MANUAL_SIGHTING_RECORDED", actor_id=operator_id,
+                            payload={"sighting_id_sha256": _fingerprint(report.sighting_id)})
+            self.repository.remember_idempotency(storage_key, fingerprint, {"case_id": case_id})
+        return self.get_view(case_id)
+
     def revoke_decision(
         self,
         case_id: str,
@@ -2151,7 +2255,9 @@ class CaseManager:
                 for item in remaining
             )
             if clip_id is not None and not another_confirm:
-                clip_action = "RELEASE" if decision.decision == "CONFIRM" else "HOLD"
+                clip_action: Literal["RELEASE", "HOLD"] = (
+                    "RELEASE" if decision.decision == "CONFIRM" else "HOLD"
+                )
                 clip_command = ClipStateCommand(
                     command_id=self.ids.new(
                         "clip_state", body.revocation_id, clip_action
@@ -2347,7 +2453,7 @@ class CaseManager:
             raise ValueError(f"cannot export case while it is {case.lifecycle.value}")
         if any(
             item.state.value in {"PENDING", "LEASED", "FAILED"}
-            and item.trigger_type in {"OPERATOR_DECISION", "DECISION_REVOKE"}
+            and item.trigger_type in {"OPERATOR_DECISION", "DECISION_REVOKE", "MANUAL_SIGHTING"}
             for item in self.repository.list_routing_triggers(case_id=case_id)
         ):
             raise ValueError("route recalculation must complete before clip export")
@@ -2508,12 +2614,16 @@ class CaseManager:
 
         case.request.target_id = "__deleted__"
         case.request.reference_image_ref = ArtifactRef(object_key="__deleted__")
+        case.request.reference_upload_id = None
         case.request.last_known.camera_id = (
             "__deleted__" if case.request.last_known.camera_id else None
         )
         case.request.last_known.zone_id = (
             "__deleted__" if case.request.last_known.zone_id else None
         )
+        case.request.last_known.bbox_xywh = None
+        case.request.last_known.footpoint_px = None
+        case.request.last_known.map_position = None
         case.routing_state = None
         case.latest_route = None
         case.gallery_ref = None
@@ -2626,14 +2736,14 @@ class CaseManager:
 
         if topic == OutboxTopic.CLIP_CUT:
             record = ClipRecord.model_validate(result)
-            command = CutClipCommand.model_validate(message.payload["command"])
-            check_cut_result(command, record)
+            cut_command = CutClipCommand.model_validate(message.payload["command"])
+            check_cut_result(cut_command, record)
             if (
-                record.clip_request_id != command.clip_request_id
-                or record.case_id != command.case_id
+                record.clip_request_id != cut_command.clip_request_id
+                or record.case_id != cut_command.case_id
                 or record.case_id != message.case_id
-                or record.candidate_id != command.candidate_id
-                or record.tracklet_id != command.tracklet_id
+                or record.candidate_id != cut_command.candidate_id
+                or record.tracklet_id != cut_command.tracklet_id
             ):
                 raise ValueError("Clip cut result does not match its command")
             case.clips[record.clip_id] = record
@@ -2673,12 +2783,12 @@ class CaseManager:
                 item for item in self._active_decisions(message.case_id)
                 if item.tracklet_id == record.tracklet_id
             ), None)
-            action = (
+            action: Literal["CONFIRM", "RELEASE"] | None = (
                 ("CONFIRM" if decision.decision == "CONFIRM" else "RELEASE")
                 if decision is not None else None
             )
             if action is not None:
-                command = ClipStateCommand(
+                state_command = ClipStateCommand(
                     command_id=self.ids.new(
                         "clip_state", message.case_id, record.tracklet_id, action
                     ),
@@ -2690,8 +2800,8 @@ class CaseManager:
                 self._enqueue(
                     message.case_id,
                     OutboxTopic.CLIP_STATE,
-                    f"clip-state:{command.command_id}",
-                    {"command": command.model_dump(mode="json")},
+                    f"clip-state:{state_command.command_id}",
+                    {"command": state_command.model_dump(mode="json")},
                 )
             self._event(
                 message.case_id,
@@ -2705,15 +2815,18 @@ class CaseManager:
 
         if topic == OutboxTopic.CLIP_STATE:
             record = ClipRecord.model_validate(result)
-            command = ClipStateCommand.model_validate(message.payload["command"])
+            state_command = ClipStateCommand.model_validate(message.payload["command"])
             previous_clip = case.clips.get(record.clip_id)
-            check_clip_state_result(command, record, previous=previous_clip)
+            check_clip_state_result(state_command, record, previous=previous_clip)
             if (
-                record.case_id != command.case_id
+                record.case_id != state_command.case_id
                 or record.case_id != message.case_id
-                or record.clip_id != command.clip_id
+                or record.clip_id != state_command.clip_id
             ):
                 raise ValueError("Clip state result does not match its command")
+            artifact_state = record.state
+            if record.artifact_ref is not None and artifact_state is None:
+                raise ValueError("Clip state result with an artifact requires a lifecycle state")
             case.clips[record.clip_id] = record
             if record.state == ClipLifecycleState.CONFIRMED:
                 case.pending_confirm_tracklet_ids = [
@@ -2729,7 +2842,7 @@ class CaseManager:
                 ]
             case.updated_at = now
             self.repository.save(case, expected)
-            if record.artifact_ref is not None:
+            if record.artifact_ref is not None and artifact_state is not None:
                 self._record_case_data(
                     message.case_id,
                     CaseDataKind.ARTIFACT,
@@ -2747,7 +2860,7 @@ class CaseManager:
                     ClipLifecycleState.HOLD: RetentionClass.REVIEW_HOLD,
                     ClipLifecycleState.CONFIRMED: RetentionClass.CONFIRMED_EVIDENCE,
                     ClipLifecycleState.RELEASED: RetentionClass.EPHEMERAL,
-                }[record.state]
+                }[artifact_state]
                 self._enqueue_retention_resource(
                     RetentionResource(
                         resource_id=self.ids.new(
@@ -2771,13 +2884,13 @@ class CaseManager:
 
         if topic == OutboxTopic.CLIP_EXPORT:
             export = ExportClipsResult.model_validate(result)
-            command = ExportClipsCommand.model_validate(message.payload["command"])
-            check_export_result(command, export)
+            export_command = ExportClipsCommand.model_validate(message.payload["command"])
+            check_export_result(export_command, export)
             if (
-                export.export_request_id != command.export_request_id
-                or export.case_id != command.case_id
+                export.export_request_id != export_command.export_request_id
+                or export.case_id != export_command.case_id
                 or export.case_id != message.case_id
-                or export.ordered_clip_ids != command.ordered_clip_ids
+                or export.ordered_clip_ids != export_command.ordered_clip_ids
             ):
                 raise ValueError("Clip export result does not match its command")
             if case.lifecycle in {
@@ -2856,10 +2969,10 @@ class CaseManager:
 
         if topic == OutboxTopic.CLIP_PURGE:
             purge = ClipPurgeResult.model_validate(result)
-            command = ClipPurgeCommand.model_validate(message.payload["command"])
+            purge_command = ClipPurgeCommand.model_validate(message.payload["command"])
             if (
-                purge.command_id != command.command_id
-                or purge.case_id != command.case_id
+                purge.command_id != purge_command.command_id
+                or purge.case_id != purge_command.case_id
                 or purge.case_id != message.case_id
                 or not purge.purged
             ):
@@ -2882,12 +2995,12 @@ class CaseManager:
 
         if topic == OutboxTopic.RETENTION_COMMAND:
             retention = RetentionResult.model_validate(result)
-            command = RetentionCommand.model_validate(message.payload["command"])
+            retention_command = RetentionCommand.model_validate(message.payload["command"])
             if (
-                retention.command_id != command.command_id
-                or retention.case_id != command.case_id
+                retention.command_id != retention_command.command_id
+                or retention.case_id != retention_command.case_id
                 or retention.case_id != message.case_id
-                or retention.action != command.action
+                or retention.action != retention_command.action
             ):
                 raise ValueError("Retention result does not match its command")
             if (
@@ -2907,7 +3020,7 @@ class CaseManager:
                 )
                 return
             if retention.action in {"DELETE_CASE", "TTL_EXPIRED"}:
-                purge = ClipPurgeCommand(
+                purge_command = ClipPurgeCommand(
                     command_id=self.ids.new(
                         "clip_purge", message.case_id, retention.command_id
                     ),
@@ -2920,8 +3033,8 @@ class CaseManager:
                 self._enqueue(
                     message.case_id,
                     OutboxTopic.CLIP_PURGE,
-                    f"clip-purge:{purge.command_id}",
-                    {"command": purge.model_dump(mode="json")},
+                    f"clip-purge:{purge_command.command_id}",
+                    {"command": purge_command.model_dump(mode="json")},
                 )
                 event_type = "CASE_MEDIA_DELETED"
             elif retention.action == "CLOSE_CASE":
@@ -2968,10 +3081,11 @@ class CaseManager:
                 hold.release_pending = False
                 case.updated_at = now
                 self.repository.save(case, expected)
+                deletion_action = case.pending_retention_action
                 if (
                     not expected_active
                     and case.lifecycle == CaseLifecycle.DELETE_REQUESTED
-                    and case.pending_retention_action in {"DELETE_CASE", "TTL_EXPIRED"}
+                    and (deletion_action == "DELETE_CASE" or deletion_action == "TTL_EXPIRED")
                 ):
                     retry = RetentionCommand(
                         command_id=self.ids.new(
@@ -2979,10 +3093,10 @@ class CaseManager:
                             message.case_id,
                             "hold-release",
                             hold_result.command_id,
-                            case.pending_retention_action,
+                            deletion_action,
                         ),
                         case_id=message.case_id,
-                        action=case.pending_retention_action,
+                        action=deletion_action,
                         actor_id=hold.released_by,
                         occurred_at=hold.released_at or now,
                     )

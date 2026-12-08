@@ -21,6 +21,7 @@ from javes_contracts import (
     ProbeRequest,
     ProbeResult,
     ProbeStatus,
+    RetentionHoldCommand,
     RoutingInitRequest,
     RoutingInitResponse,
     RoutingStepRequest,
@@ -28,6 +29,7 @@ from javes_contracts import (
     TargetGalleryResult,
     Tracklet,
     WorkerTaskEnvelope,
+    WorkerTaskResultRequest,
 )
 from javes_main.api import create_app
 from javes_main.adapters.artifacts import InMemoryArtifactStore, InMemoryLiveFeedStore
@@ -50,6 +52,7 @@ from javes_retention.runtime.storage import ArtifactStoreDeletionBackend, Deleti
 from javes_routing.service import create_routing_app
 from javes_site_config import FilesystemSiteConfigRegistry, create_site_config_app
 from javes_site_config.client import HttpSiteConfigClient
+from javes_workers.client import HttpWorkerClient
 from javes_routing.core.step import init_state
 from javes_routing.core.facade import step_and_render
 from tests.test_main_infra import BASE, create_body, system
@@ -59,6 +62,64 @@ from tests.test_controls_api import reference_jpeg
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.mark.parametrize("code, retries", [("REVISION_CONFLICT", True), ("WORKER_LEASE_INVALID", False)])
+def test_worker_result_replays_same_receipt_only_on_revision_conflict(code, retries):
+    requests = []
+
+    def reply(request):
+        requests.append(request.content)
+        if len(requests) == 1:
+            return httpx.Response(409, json={"code": code})
+        return httpx.Response(200, json={"task_id": "task-1"})
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as transport:
+        worker = HttpWorkerClient("http://main", "clip", "clip-token", "worker-1", client=transport)
+        task = WorkerTaskEnvelope(
+            task_id="task-1", case_id="case-1", component="clip", operation="CLIP_CUT",
+            attempt=1, lease_token="lease", lease_expires_at=BASE + timedelta(seconds=30), payload={},
+        )
+        result = WorkerTaskResultRequest(lease_token="lease", result={"status": "READY"})
+        if retries:
+            assert worker.complete(task, result).task_id == task.task_id
+            assert requests[0] == requests[1]
+        else:
+            with pytest.raises(httpx.HTTPStatusError):
+                worker.complete(task, result)
+            assert len(requests) == 1
+
+
+@pytest.mark.anyio
+async def test_retention_claim_delivers_legal_hold_operation():
+    app_system = system()
+    app_system.manager.create_case(create_body(), idempotency_key="hold-claim-create")
+    hold = RetentionHoldCommand(
+        command_id="hold-command", case_id="case-1", hold_id="legal-hold",
+        action="SET", external_ticket_id="REVIEW-01", reason="Retain evidence",
+        actor_id="root", occurred_at=BASE,
+    )
+    app_system.manager._enqueue(
+        "case-1", OutboxTopic.RETENTION_HOLD, "hold-claim", {"command": hold.model_dump(mode="json")},
+    )
+    app = create_app(
+        app_system.manager, auth=app_system.auth, worker_tokens={"retention": "retention-token"},
+        worker_lease_secret="hold-lease-token",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://main",
+    ) as client:
+        response = await client.post(
+            "/internal/v1/workers/retention/tasks/claim",
+            headers={"authorization": "Bearer retention-token"},
+            json={"worker_id": "retention-1", "limit": 10},
+        )
+        assert response.status_code == 200, response.text
+        tasks = [WorkerTaskEnvelope.model_validate(item) for item in response.json()["tasks"]]
+        assert any(
+            task.operation == "RETENTION_HOLD" and task.payload == hold.model_dump(mode="json")
+            for task in tasks
+        )
 
 
 @pytest.mark.anyio
@@ -309,6 +370,48 @@ async def test_site_config_is_exact_immutable_and_routing_is_http_owned(tmp_path
         two = RoutingStepResponse.model_validate(second.json())
         assert one == two
         assert one.site_checksum == initial.site_checksum
+
+
+def test_site_client_caches_only_verified_assets_for_the_pinned_version(tmp_path):
+    snapshot = _write_registry(tmp_path).site("site-api", "v1").model_dump(mode="json")
+    file_contents = {"v1": b"first", "v2": b"other"}
+    requests: list[str] = []
+
+    def reply(request):
+        path = request.url.path.split("/")
+        version = path[6]
+        if version == "v3":
+            return httpx.Response(200, json=snapshot)
+        contents = file_contents[version]
+        if "assets" in path:
+            requests.append(version)
+            # The first response for v2 has the same length but invalid bytes.
+            payload = b"wrong" if requests == ["v1", "v2"] else contents
+            return httpx.Response(200, content=payload)
+        graph = {**snapshot["graph"], "version": version}
+        asset = {
+            "asset_id": "floor.png",
+            "size_bytes": len(contents),
+            "sha256": hashlib.sha256(contents).hexdigest(),
+            "mime_type": "image/png",
+        }
+        return httpx.Response(
+            200, json={**snapshot, "version": version, "graph": graph, "assets": [asset]}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        config = HttpSiteConfigClient("http://site", "site-secret", client=client)
+        result = config.get_floor_assets("site-api", "v1")
+        assert result == {"floor.png": b"first"}
+        result.clear()
+        assert config.get_floor_assets("site-api", "v1") == {"floor.png": b"first"}
+        with pytest.raises(RuntimeError, match="checksum mismatch"):
+            config.get_floor_assets("site-api", "v2")
+        assert config.get_floor_assets("site-api", "v2") == {"floor.png": b"other"}
+        assert config.get_floor_assets("site-api", "v1") == {"floor.png": b"first"}
+        with pytest.raises(RuntimeError, match="different immutable version"):
+            config.get_floor_assets("site-api", "v3")
+    assert requests == ["v1", "v2", "v2"]
 
 
 @pytest.mark.anyio

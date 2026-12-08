@@ -10,6 +10,7 @@
   "export": null,
   "lifecycle": "SEARCHING",
   "live": null,
+  "manual_sightings": [],
   "mode": "CATCHING_UP",
   "rendered_route_maps": [],
   "revision": 3,

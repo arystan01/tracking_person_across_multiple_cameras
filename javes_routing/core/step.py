@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import datetime, timezone
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
 
 from javes_contracts import (
     Anchors,
@@ -22,9 +23,10 @@ from javes_contracts import (
     Visit,
 )
 from .params import RoutingParams
-from .positioning import project_trajectory
+from .positioning import hypothesis_rank, project_trajectory
 from .expand import (
     _covered,
+    _make_probe,
     _probe_id,
     expand_dormant_watch_probes,
     expand_hypotheses,
@@ -33,6 +35,7 @@ from .frontier import (
     advance_empty_shell,
     advance_finished_frontier,
     clamp_probe_to_shell,
+    collect_finite_probe_results,
     initialise_frontier,
     prepare_historical_shell,
     register_required_probes,
@@ -44,7 +47,7 @@ from .predict import (
     determine_mode,
     update_dormant_and_ended,
 )
-from .update import update_hypotheses
+from .update import REACQUISITION_REVIEW, update_hypotheses
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +199,92 @@ def init_state(case: CaseInfo, graph: SiteGraph, params: RoutingParams) -> Searc
 def _best(hypotheses: list[Hypothesis]) -> Hypothesis | None:
     eligible = [item for item in hypotheses if not item.requires_confirmation]
     pool = eligible or hypotheses
-    return min(pool, key=lambda item: (-item.score, item.id)) if pool else None
+    return min(pool, key=hypothesis_rank) if pool else None
+
+
+def _early_review_ids(state: SearchState, params: RoutingParams) -> list[str]:
+    requested = {
+        tracklet_id
+        for visit in state.pending_review_visits
+        if REACQUISITION_REVIEW in visit.flags
+        for tracklet_id in visit.tracklet_ids
+    }
+    if not params.crowd_review_enabled or not params.use_st:
+        return sorted(requested)
+    best = _best(state.hypotheses)
+    if best is None or best.requires_confirmation:
+        return sorted(requested)
+    confirmed = set(state.confirmed_tracklet_ids)
+    unconfirmed_visits = [
+        visit for visit in best.visits
+        if visit.tracklet_ids and confirmed.isdisjoint(visit.tracklet_ids)
+    ]
+    if len(unconfirmed_visits) < params.confirm_after_n:
+        return sorted(requested)
+    pending = {tracklet_id for visit in unconfirmed_visits for tracklet_id in visit.tracklet_ids}
+    disputed: set[str] = set()
+    for alternative in state.hypotheses:
+        if alternative.id == best.id or abs(best.score - alternative.score) > params.amb_delta:
+            continue
+        alternative_ids = {tracklet_id for visit in alternative.visits for tracklet_id in visit.tracklet_ids}
+        if alternative_ids:
+            disputed.update(pending - alternative_ids)
+    return sorted(requested | disputed)
+
+
+def _accept_manual_sightings(state: SearchState, anchors: Anchors, graph: SiteGraph, now: datetime) -> None:
+    known = {report.sighting_id for report in state.manual_sightings}
+    for report in sorted(anchors.manual_sightings, key=lambda item: (item.observed_at, item.sighting_id)):
+        if report.sighting_id in known or len(known) >= 32:
+            continue
+        if (
+            report.observed_at > now
+            or (state.window_start is not None and report.observed_at < state.window_start)
+            or (state.window_end is not None and report.observed_at >= state.window_end)
+        ):
+            continue
+        nodes = report.location_nodes(graph)
+        if not nodes:
+            continue
+        known.add(report.sighting_id)
+        state.manual_sightings.append(report.model_copy(deep=True))
+        if anchors.review_only:
+            continue
+        for node_id in nodes:
+            visit_id = _stable_id("v", "manual-sighting", report.sighting_id, node_id)
+            state.hypotheses.append(Hypothesis(
+                id=_stable_id("h", visit_id), current_node=node_id,
+                status=HypothesisStatus.ALIVE if node_id in graph.cameras else HypothesisStatus.DORMANT,
+                requires_confirmation=True,
+                visits=[Visit(
+                    id=visit_id, camera=node_id, zone=report.zone_id,
+                    t_in=report.observed_at, t_out=report.observed_at, score=report.confidence,
+                    source="MANUAL",
+                )],
+            ))
+
+
+def _manual_sighting_probes(state: SearchState, graph: SiteGraph, params: RoutingParams, now: datetime) -> list[ProbeRequest]:
+    output = []
+    for report in state.manual_sightings:
+        radius = report.uncertainty_s if report.uncertainty_s is not None else params.manual_time_sigma_s
+        t_from = report.observed_at - timedelta(seconds=radius)
+        t_to = report.observed_at + timedelta(seconds=radius)
+        if state.window_start is not None:
+            t_from = max(state.window_start, t_from)
+        t_to = min(t_to, state.window_end or now, now)
+        if t_to <= t_from:
+            continue
+        nodes = report.location_nodes(graph)
+        cameras = {node_id for node_id in nodes if node_id in graph.cameras}
+        for blind in graph.blind_nodes:
+            if blind.id in nodes:
+                cameras.update(blind.borders)
+        for camera_id in sorted(cameras & graph.cameras.keys()):
+            probe = _make_probe(state, camera_id, t_from, t_to, report.confidence, "MANUAL_SIGHTING", [])
+            if probe is not None:
+                output.append(probe)
+    return output
 
 
 def _baseline_probes(state: SearchState, graph: SiteGraph, now: datetime) -> list[ProbeRequest]:
@@ -224,6 +312,16 @@ def _finish(
     now: datetime,
     reason,
 ) -> StepResult:
+    if state.deferred_finite_results:
+        # A stop can be reached by a different completed interval while a
+        # finite batch is still waiting. Include its accepted evidence.
+        pending_results = collect_finite_probe_results(state, [], flush=True)
+        hypotheses, last_rejected, state = update_hypotheses(
+            state, pending_results, graph, Anchors(), params, now
+        )
+        rejected = (rejected + last_rejected)[:params.rejected_top_n]
+        sync_observation_frontier(state, hypotheses)
+        advance_finished_frontier(state)
     state.done = True
     state.stop_reason = reason
     state.mode = SearchMode.PAST_SUMMARY
@@ -233,6 +331,7 @@ def _finish(
         probes=[],
         hypotheses=hypotheses,
         best=_best(hypotheses),
+        needs_review=_early_review_ids(state, params),
         rejected=rejected,
         estimate=compute_estimate(hypotheses, graph, now, state, params),
         mode=SearchMode.PAST_SUMMARY,
@@ -243,7 +342,7 @@ def _finish(
 
 def step(
     state: SearchState,
-    probe_results: list[ProbeResult | dict],
+    probe_results: Sequence[ProbeResult | dict],
     graph: SiteGraph,
     anchors: Anchors,
     params: RoutingParams,
@@ -283,8 +382,14 @@ def step(
         )
 
     previous_pending = {probe.probe_id for probe in state.pending_probes}
+    _accept_manual_sightings(state, anchors, graph, now)
+    ready_results = collect_finite_probe_results(
+        state,
+        valid_results,
+        flush=not params.use_st or state.done or anchors.operator_closed or anchors.review_only or bool(anchors.confirm),
+    )
     hypotheses, rejected, state = update_hypotheses(
-        state, valid_results, graph, anchors, params, now
+        state, ready_results, graph, anchors, params, now
     )
     sync_observation_frontier(state, hypotheses)
     advance_finished_frontier(state)
@@ -303,6 +408,7 @@ def step(
         return StepResult(
             state=state, probes=[], hypotheses=state.hypotheses,
             best=_best(state.hypotheses), rejected=rejected,
+            needs_review=_early_review_ids(state, params),
             estimate=compute_estimate(state.hypotheses, graph, now, state, params),
             mode=state.mode,
         )
@@ -362,8 +468,8 @@ def step(
     watch_probes = expand_dormant_watch_probes(state, graph, params, now)
     historical_active = prepare_historical_shell(state, params, now)
     clamped_candidates: list[ProbeRequest] = []
-    for probe in route_probes + watch_probes:
-        clamped = clamp_probe_to_shell(probe, state, now)
+    for probe in route_probes + watch_probes + _manual_sighting_probes(state, graph, params, now):
+        clamped = probe if probe.reason == "MANUAL_SIGHTING" else clamp_probe_to_shell(probe, state, now)
         if clamped is None:
             continue
         if clamped.t_from != probe.t_from or clamped.t_to != probe.t_to:
@@ -396,7 +502,7 @@ def step(
     )
     capacity = max(params.K - len(state.pending_probes), 0)
     new_probes = candidates[:capacity]
-    register_required_probes(state, new_probes)
+    register_required_probes(state, [probe for probe in new_probes if probe.reason != "MANUAL_SIGHTING"])
     state.pending_probes.extend(new_probes)
     state.pending_probes.sort(
         key=lambda item: (-item.priority, item.camera, item.t_from, item.probe_id)
@@ -418,6 +524,7 @@ def step(
         hypotheses=hypotheses,
         best=_best(hypotheses),
         ambiguities=ambiguities,
+        needs_review=_early_review_ids(state, params),
         rejected=rejected,
         estimate=compute_estimate(hypotheses, graph, now, state, params),
         mode=state.mode,

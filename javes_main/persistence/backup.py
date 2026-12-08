@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Sequence
 
 from sqlalchemy.engine import make_url
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import MetaData, Table, create_engine, inspect, select, text
+from sqlalchemy.engine import Connection
 from javes_telemetry import configure_telemetry, operation, shutdown_telemetry
 
 
@@ -266,15 +267,148 @@ def rehearse_restore(
     return report
 
 
+def _table_snapshot(
+    connection: Connection, name: str
+) -> tuple[int, str, tuple[str, ...]]:
+    table = Table(name, MetaData(), autoload_with=connection)
+    if not table.primary_key.columns:
+        raise ValueError("rollback comparison requires primary keys")
+    digest = hashlib.sha256()
+    count = 0
+    statement = select(table).order_by(*table.primary_key.columns)
+    with connection.execution_options(yield_per=1000).execute(statement) as rows:
+        for row in rows.mappings():
+            payload = json.dumps(dict(row), sort_keys=True, default=str)
+            digest.update(payload.encode("utf-8") + b"\n")
+            count += 1
+    return count, digest.hexdigest(), tuple(table.columns.keys())
+
+
+def _artifact_snapshot(root: Path) -> tuple[int, str]:
+    digest = hashlib.sha256()
+    count = 0
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("rollback artifact snapshots must not contain symlinks")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise ValueError("rollback artifact snapshots must contain regular files")
+        digest.update(os.fsencode(path.relative_to(root)))
+        digest.update(b"\x00" + _sha256(path).encode("ascii") + b"\n")
+        count += 1
+    return count, digest.hexdigest()
+
+
+def verify_rollback_copy(
+    database_url: str,
+    authoritative_database_url: str,
+    restored_artifact_root: str | Path,
+    authoritative_artifact_root: str | Path,
+    report_path: str | Path,
+) -> dict:
+    """Compare two offline checkpoints before promoting a restored copy."""
+    restored_url = make_url(database_url)
+    authoritative_url = make_url(authoritative_database_url)
+    backend = restored_url.get_backend_name()
+    if backend != authoritative_url.get_backend_name() or backend not in {
+        "sqlite",
+        "postgresql",
+    }:
+        raise ValueError("rollback comparison requires the same supported backend")
+    if backend == "sqlite" and Path(restored_url.database or "").samefile(
+        authoritative_url.database or ""
+    ):
+        raise ValueError("restore target must differ from the authoritative database")
+
+    restored_root = Path(restored_artifact_root).resolve(strict=True)
+    authoritative_root = Path(authoritative_artifact_root).resolve(strict=True)
+    if not restored_root.is_dir() or not authoritative_root.is_dir():
+        raise ValueError("both artifact roots must exist as directories")
+    if (
+        restored_root.samefile(authoritative_root)
+        or restored_root.is_relative_to(authoritative_root)
+        or authoritative_root.is_relative_to(restored_root)
+    ):
+        raise ValueError("restore and authoritative artifact roots must be separate")
+    report_target = Path(report_path).resolve()
+    if any(
+        report_target.is_relative_to(root)
+        for root in (restored_root, authoritative_root)
+    ):
+        raise ValueError("rollback report must be outside the artifact roots")
+
+    restored_engine = create_engine(restored_url)
+    authoritative_engine = create_engine(authoritative_url)
+    try:
+        with (
+            restored_engine.begin() as restored,
+            authoritative_engine.begin() as current,
+        ):
+            if backend == "postgresql":
+                for connection in (restored, current):
+                    connection.execute(
+                        text(
+                            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+                        )
+                    )
+                    connection.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+                if restored.scalar(text("SELECT current_database()")) == current.scalar(
+                    text("SELECT current_database()")
+                ):
+                    raise ValueError(
+                        "rollback requires a distinct PostgreSQL database name"
+                    )
+            restored_tables = set(inspect(restored).get_table_names())
+            current_tables = set(inspect(current).get_table_names())
+            core_tables = {"alembic_version", "cases", "case_events", "outbox", "users"}
+            if not core_tables <= restored_tables & current_tables:
+                raise ValueError(
+                    "rollback comparison requires two migrated Main databases"
+                )
+            differing_tables = restored_tables ^ current_tables
+            for table in sorted(restored_tables & current_tables):
+                if _table_snapshot(restored, table) != _table_snapshot(current, table):
+                    differing_tables.add(table)
+    finally:
+        restored_engine.dispose()
+        authoritative_engine.dispose()
+
+    restored_artifacts = _artifact_snapshot(restored_root)
+    current_artifacts = _artifact_snapshot(authoritative_root)
+    artifacts_match = restored_artifacts == current_artifacts
+    report = {
+        "format": "javes-rollback-preflight.v1",
+        "status": "PASS" if not differing_tables and artifacts_match else "FAIL",
+        "backend": backend,
+        "differing_tables": sorted(differing_tables),
+        "artifact_snapshot_matches": artifacts_match,
+        "restored_artifact_count": restored_artifacts[0],
+        "authoritative_artifact_count": current_artifacts[0],
+    }
+    report_target.parent.mkdir(parents=True, exist_ok=True)
+    with report_target.open("x", encoding="utf-8") as report_file:
+        json.dump(report, report_file, indent=2, sort_keys=True)
+        report_file.write("\n")
+    return report
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Backup or restore the JAVES database")
     parser.add_argument(
-        "action", choices=("backup", "restore", "preflight", "rehearse")
+        "action",
+        choices=("backup", "restore", "preflight", "rehearse", "rollback-preflight"),
     )
     parser.add_argument("path")
     parser.add_argument("--database-url", default=os.environ.get("JAVES_DATABASE_URL"))
     parser.add_argument("--confirm-destructive")
     parser.add_argument("--report")
+    parser.add_argument(
+        "--authoritative-database-url",
+        default=os.environ.get("JAVES_AUTHORITATIVE_DATABASE_URL"),
+    )
+    parser.add_argument("--authoritative-artifact-root")
+    parser.add_argument("--restored-artifact-root")
     args = parser.parse_args(argv)
     if not args.database_url:
         parser.error("--database-url or JAVES_DATABASE_URL is required")
@@ -298,6 +432,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.database_url, args.path, dry_run=True
                 )
                 print(json.dumps(result, indent=2, sort_keys=True))
+            elif args.action == "rollback-preflight":
+                if not (
+                    args.authoritative_database_url
+                    and args.authoritative_artifact_root
+                    and args.restored_artifact_root
+                ):
+                    parser.error(
+                        "rollback-preflight requires the authoritative database and both artifact roots"
+                    )
+                result = verify_rollback_copy(
+                    args.database_url,
+                    args.authoritative_database_url,
+                    args.restored_artifact_root,
+                    args.authoritative_artifact_root,
+                    args.path,
+                )
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0 if result["status"] == "PASS" else 1
             else:
                 if not args.report:
                     parser.error("--report is required for rehearse")

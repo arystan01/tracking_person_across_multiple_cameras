@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 from pathlib import Path
 import os
 import shutil
@@ -20,6 +21,7 @@ from javes_contracts import (
     RetentionResource,
 )
 from javes_main.adapters.artifacts import FileArtifactStore
+from javes_contracts.release import DeletionTimingEvidence, DeletionTimingSample
 from javes_retention import build_local_retention_worker
 from tests.support.real_cv_e2e import SyncASGIClient
 
@@ -30,11 +32,45 @@ ORIGIN = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 @pytest.mark.real_cv
+def test_dual_nvidia_archive_produces_distinct_cam001_clips(tmp_path: Path) -> None:
+    if os.environ.get("JAVES_RUN_REAL_CV") != "1":
+        pytest.skip("set JAVES_RUN_REAL_CV=1 for the NVIDIA Clip E2E")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.fail("FFmpeg and ffprobe are required", pytrace=False)
+    parent = NVIDIA.parent
+    twelve = NvidiaArchiveRegistry(NVIDIA, object_root=parent)
+    four = NvidiaArchiveRegistry(parent / "mtmc_4cam", object_root=parent)
+    client = SyncASGIClient(create_nvidia_archive_app(
+        twelve, additional_registries=[four], service_token="archive-secret",
+    ), base_url="http://archive")
+    archive = HttpClipArchive("http://archive", "archive-secret", archive_root=parent, client=client)
+    store = ClipStore(tmp_path / "clips.sqlite", tmp_path / "artifacts")
+    checksums = set()
+    try:
+        worker = ClipWorker(store, archive)
+        for registry in (twelve, four):
+            site_id = registry.site_id
+            result = worker.cut(CutClipCommand(
+                clip_request_id=f"cut-{site_id}", case_id=f"case-{site_id}",
+                candidate_id=f"candidate-{site_id}", tracklet_id=f"tracklet-{site_id}",
+                camera_id="Cam001", site_id=site_id,
+                t_from=ORIGIN + timedelta(seconds=1), t_to=ORIGIN + timedelta(seconds=2),
+                source_ref=ArtifactRef(archive_id=f"{site_id}:{registry.manifest.version}:Cam001"),
+            ))
+            assert result.status == "READY", result
+            assert result.duration_s == pytest.approx(1.0, abs=0.05)
+            checksums.add(worker.manifest(result)[0].sha256)
+        assert len(checksums) == 2
+    finally:
+        store.close()
+
+
+@pytest.mark.real_cv
 def test_real_nvidia_clip_cut_export_and_retention(tmp_path: Path) -> None:
     if os.environ.get("JAVES_RUN_REAL_CV") != "1":
         pytest.skip("set JAVES_RUN_REAL_CV=1 for the NVIDIA Clip E2E")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-        pytest.skip("FFmpeg and ffprobe are required")
+        pytest.fail("FFmpeg and ffprobe are required for the enabled NVIDIA Clip E2E", pytrace=False)
 
     archive_http = SyncASGIClient(
         create_nvidia_archive_app(
@@ -119,16 +155,28 @@ def test_real_nvidia_clip_cut_export_and_retention(tmp_path: Path) -> None:
                         revision=manifest.policy_revision,
                     )
                 )
-            deleted = retention.process(
-                RetentionCommand(
-                    command_id="delete-nvidia-clip-case",
-                    case_id="nvidia-clip-case",
-                    action="TTL_EXPIRED",
-                    occurred_at=ORIGIN + timedelta(days=15),
-                )
+            assert len(list(artifact_root.rglob("*.mp4"))) == 3
+            command = RetentionCommand(
+                command_id="delete-nvidia-clip-case",
+                case_id="nvidia-clip-case",
+                action="TTL_EXPIRED",
+                occurred_at=ORIGIN + timedelta(days=15),
             )
+            accepted_at = datetime.now(timezone.utc)
+            deleted = retention.process(command)
             assert len(deleted.deleted_resource_ids) == 3
             assert not [path for path in artifact_root.rglob("*.mp4")]
+            bytes_absent_at = datetime.now(timezone.utc)
+            assert (bytes_absent_at - accepted_at).total_seconds() <= 60
+            if output_path := os.environ.get("JAVES_CLIP_DELETION_TIMING_OUT"):
+                timing = DeletionTimingEvidence(samples=[DeletionTimingSample(
+                    receipt_sha256=hashlib.sha256(deleted.model_dump_json().encode()).hexdigest(),
+                    accepted_at=accepted_at,
+                    bytes_absent_at=bytes_absent_at,
+                )])
+                output = Path(output_path)
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text(timing.model_dump_json(indent=2) + "\n", encoding="utf-8")
         finally:
             retention.close()
     finally:

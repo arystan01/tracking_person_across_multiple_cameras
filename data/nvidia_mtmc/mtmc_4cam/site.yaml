@@ -1,0 +1,263 @@
+site: nvidia-mtmc-4cam
+version: nvidia-4cam-v1
+timezone: UTC
+map:
+  floors:
+  - id: warehouse
+    image: map.png
+    size_px:
+    - 1920
+    - 1080
+    m_per_px: 0.031153647787569738
+cameras:
+  Cam001:
+    zone: warehouse-west
+    floor: warehouse
+    map_xy:
+    - 583.1
+    - 454.2
+    coverage_polygon:
+    - - 667.1823
+      - 483.472
+    - - 566.4332
+      - 541.7361
+    - - 569.5768
+      - 585.9834
+    - - 703.9416
+      - 508.279
+    overlap_camera_ids:
+    - Cam002
+    - Cam003
+    calibration:
+      frame_size_px:
+      - 1920
+      - 1080
+      homography:
+      - - -0.16170190218669728
+        - 1.0735846190012313
+        - 896.5131256160457
+      - - 0.09351367391279773
+        - 0.7885444513106318
+        - 638.2360200557276
+      - - 1.4737027520321668e-11
+        - 0.0019274013191594372
+        - 1.0
+      floor_id: warehouse
+      error_m: 0.5
+  Cam002:
+    zone: warehouse-west
+    floor: warehouse
+    map_xy:
+    - 668.2
+    - 506.0
+    coverage_polygon:
+    - - 735.9726
+      - 557.9189
+    - - 632.8555
+      - 583.744
+    - - 622.7589
+      - 627.8987
+    - - 765.6739
+      - 592.1065
+    overlap_camera_ids:
+    - Cam001
+    calibration:
+      frame_size_px:
+      - 1920
+      - 1080
+      homography:
+      - - -0.21645241283973854
+        - 1.8490658423760449
+        - 969.1710718055228
+      - - 0.05420921176955046
+        - 1.3168694675901607
+        - 826.3403970217247
+      - - -3.5339800367871134e-11
+        - 0.0028057980410972905
+        - 1.0
+      floor_id: warehouse
+      error_m: 0.5
+  Cam003:
+    zone: warehouse-south
+    floor: warehouse
+    map_xy:
+    - 520.9
+    - 735.2
+    coverage_polygon:
+    - - 547.4419
+      - 631.3063
+    - - 628.0721
+      - 733.2137
+    - - 686.4563
+      - 721.9434
+    - - 571.8131
+      - 577.0475
+    overlap_camera_ids:
+    - Cam001
+    calibration:
+      frame_size_px:
+      - 1920
+      - 1080
+      homography:
+      - - 0.21108355255265662
+        - 1.8255596235847196
+        - 780.0627126765925
+      - - 0.2667855270787799
+        - 2.833140980047946
+        - 113.41148507332925
+      - - -8.978856648176005e-12
+        - 0.0037281567078948827
+        - 1.0
+      floor_id: warehouse
+      error_m: 0.5
+  Cam004:
+    zone: warehouse-south
+    floor: warehouse
+    map_xy:
+    - 729.1
+    - 786.3
+    coverage_polygon:
+    - - 672.3772
+      - 718.3089
+    - - 783.9741
+      - 716.7947
+    - - 804.0958
+      - 675.3596
+    - - 651.1395
+      - 677.4349
+    overlap_camera_ids: []
+    calibration:
+      frame_size_px:
+      - 1920
+      - 1080
+      homography:
+      - - 0.21533622235153418
+        - 1.827454332081719
+        - 517.3807960328758
+      - - -0.002921757565514512
+        - 2.07518198634067
+        - 420.0033254667982
+      - - 2.3035132458238136e-11
+        - 0.00250445606596667
+        - 1.0
+      floor_id: warehouse
+      error_m: 0.5
+edges: []
+walk_graph:
+  nodes:
+    aisle-740-100:
+      floor_id: warehouse
+      map_xy:
+      - 740
+      - 100
+    aisle-740-180:
+      floor_id: warehouse
+      map_xy:
+      - 740
+      - 180
+    aisle-740-260:
+      floor_id: warehouse
+      map_xy:
+      - 740
+      - 260
+    aisle-740-340:
+      floor_id: warehouse
+      map_xy:
+      - 740
+      - 340
+    aisle-740-420:
+      floor_id: warehouse
+      map_xy:
+      - 740
+      - 420
+    aisle-740-500:
+      floor_id: warehouse
+      map_xy:
+      - 740
+      - 500
+    aisle-740-580:
+      floor_id: warehouse
+      map_xy:
+      - 740
+      - 580
+    aisle-740-660:
+      floor_id: warehouse
+      map_xy:
+      - 740
+      - 660
+    aisle-740-740:
+      floor_id: warehouse
+      map_xy:
+      - 740
+      - 740
+    aisle-700-740:
+      floor_id: warehouse
+      map_xy:
+      - 700
+      - 740
+    aisle-650-740:
+      floor_id: warehouse
+      map_xy:
+      - 650
+      - 740
+    aisle-600-740:
+      floor_id: warehouse
+      map_xy:
+      - 600
+      - 740
+  edges:
+  - id: aisle-link-1
+    from: aisle-740-100
+    to: aisle-740-180
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-2
+    from: aisle-740-180
+    to: aisle-740-260
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-3
+    from: aisle-740-260
+    to: aisle-740-340
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-4
+    from: aisle-740-340
+    to: aisle-740-420
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-5
+    from: aisle-740-420
+    to: aisle-740-500
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-6
+    from: aisle-740-500
+    to: aisle-740-580
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-7
+    from: aisle-740-580
+    to: aisle-740-660
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-8
+    from: aisle-740-660
+    to: aisle-740-740
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-9
+    from: aisle-740-740
+    to: aisle-700-740
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-10
+    from: aisle-700-740
+    to: aisle-650-740
+    floor_id: warehouse
+    bidirectional: true
+  - id: aisle-link-11
+    from: aisle-650-740
+    to: aisle-600-740
+    floor_id: warehouse
+    bidirectional: true

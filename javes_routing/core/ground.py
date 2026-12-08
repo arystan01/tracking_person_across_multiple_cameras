@@ -201,7 +201,8 @@ def _simple_paths(
     graph: SiteGraph,
     max_edges: int,
 ) -> list[list[WalkEdgeDef]]:
-    if graph.walk_graph is None:
+    walk_graph = graph.walk_graph
+    if walk_graph is None:
         return []
     if source == target:
         return [[]]
@@ -211,7 +212,7 @@ def _simple_paths(
         if len(path) >= max_edges:
             return
         for edge in sorted(
-            graph.walk_graph.get_edges_from(node), key=lambda item: item.id
+            walk_graph.get_edges_from(node), key=lambda item: item.id
         ):
             if edge.target == target:
                 paths.append([*path, edge])
@@ -319,6 +320,8 @@ def walk_edge_by_id(edge_id: str, graph: SiteGraph) -> WalkEdgeDef | None:
 def configured_walk_path(
     edge_ids: list[str],
     graph: SiteGraph,
+    *,
+    clipped_to: list[tuple[float, float]] | None = None,
 ) -> list[tuple[float, float]]:
     """Rebuild a contiguous path solely from immutable Site Config edges."""
     if not edge_ids:
@@ -332,7 +335,35 @@ def configured_walk_path(
         for left, right in zip(resolved, resolved[1:])
     ):
         return []
-    return _path_points(resolved, graph)
+    points = _path_points(resolved, graph)
+    if clipped_to is None:
+        return points
+    if len(clipped_to) < 2 or len(points) < 2:
+        return []
+
+    def offset(
+        endpoint: tuple[float, float], path: list[tuple[float, float]]
+    ) -> float | None:
+        travelled = 0.0
+        for left, right in zip(path, path[1:]):
+            dx, dy = right[0] - left[0], right[1] - left[1]
+            length = math.hypot(dx, dy)
+            if length <= 1e-12:
+                continue
+            fraction = ((endpoint[0] - left[0]) * dx + (endpoint[1] - left[1]) * dy) / length**2
+            if -1e-7 <= fraction <= 1.0 + 1e-7:
+                fraction = min(max(fraction, 0.0), 1.0)
+                if math.hypot(endpoint[0] - left[0] - dx * fraction,
+                              endpoint[1] - left[1] - dy * fraction) <= 1e-5:
+                    return travelled + length * fraction
+            travelled += length
+        return None
+
+    start = offset(clipped_to[0], walk_edge_points(resolved[0], graph))
+    from_end = offset(clipped_to[-1], list(reversed(walk_edge_points(resolved[-1], graph))))
+    if start is None or from_end is None:
+        return []
+    return _polyline_slice(points, start, polyline_length(points) - from_end, 1.0)
 
 
 def build_transition_geometry(
@@ -384,7 +415,7 @@ def build_transition_geometry(
                 )
             )
 
-    departures = [
+    departures: list[tuple[str, float, list[tuple[float, float]], tuple[str, ...]]] = [
         (
             source_snap.edge.target,
             source_snap.offset_to_target_m,
@@ -409,7 +440,7 @@ def build_transition_geometry(
         departures.append(
             (source_snap.edge.target, 0.0, [source_snap.point], ())
         )
-    arrivals = [
+    arrivals: list[tuple[str, float, list[tuple[float, float]], tuple[str, ...]]] = [
         (
             target_snap.edge.source,
             target_snap.offset_from_source_m,

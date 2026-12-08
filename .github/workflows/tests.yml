@@ -5,7 +5,7 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: "17 2 * * 1"
+    - cron: "17 2 * * *"
 
 permissions:
   contents: read
@@ -55,6 +55,18 @@ jobs:
             dist/*.whl
           if-no-files-found: error
 
+  python-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -e '.[infra,perception,typing]'
+      - run: python -m mypy
+
   clip-media:
     runs-on: ubuntu-latest
     steps:
@@ -80,6 +92,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - run: python -m pip install -e '.[test]'
+      - name: Audit independent labels before GPU or CPU extraction
+        run: |
+          mkdir -p artifacts/real-cv-eval/cached
+          python -m tests.support.audit_nvidia_manifest \
+            tests/fixtures/nvidia_12cam_eval_v1.json \
+            data/nvidia_mtmc/mtmc_12cam/archive-manifest.v1.json \
+            | tee artifacts/real-cv-eval/cached/manifest-audit.json
+        shell: bash
       - uses: actions/cache@v4
         with:
           path: artifacts/real-cv-eval/extraction-cache
@@ -133,13 +154,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: python -m pip install -e '.[test,infra,perception]'
       - name: Run cold API-first NVIDIA E2E
         env:
           JAVES_RUN_REAL_CV: "1"
           JAVES_REAL_CV_REFRESH: "1"
           JAVES_REAL_CV_EVAL_OUT: artifacts/real-cv-eval/cold
+          JAVES_ANCHOR_EVIDENCE_OUT: artifacts/real-cv-eval/cold-anchor-evidence
         run: python -m pytest -q -s -m real_cv --junitxml=artifacts/junit-real-cv-cold.xml
+      - name: Replay the cold extraction cache
+        if: ${{ !cancelled() && hashFiles('artifacts/real-cv-eval/cold/report.json') != '' }}
+        env:
+          JAVES_RUN_REAL_CV: "1"
+          JAVES_REAL_CV_EVAL_OUT: artifacts/real-cv-eval/warm
+        run: python -m pytest -q -s tests/test_real_cv_eval.py --junitxml=artifacts/junit-real-cv-warm.xml
+      - name: Verify cold and warm results match
+        if: ${{ !cancelled() && hashFiles('artifacts/real-cv-eval/warm/report.json') != '' }}
+        run: >-
+          python -m tests.support.compare_real_cv_runs
+          artifacts/real-cv-eval/cold
+          artifacts/real-cv-eval/warm
+          --out artifacts/real-cv-eval/cold-warm-comparison.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -148,4 +184,5 @@ jobs:
             artifacts/real-cv-eval/
             artifacts/real-cv-e2e/
             artifacts/junit-real-cv-cold.xml
+            artifacts/junit-real-cv-warm.xml
           if-no-files-found: warn

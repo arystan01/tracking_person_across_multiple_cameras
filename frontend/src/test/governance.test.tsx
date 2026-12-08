@@ -96,3 +96,31 @@ it('aborts reads for an unmounted case without showing stale errors', async () =
   await Promise.resolve()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
+
+it('releases a legal hold through an explicit form with the latest Controls revision', async () => {
+  const { props, holds, client } = setup()
+  const hold = { hold_id: 'hold-1', external_ticket_id: 'CASE-44', reason: 'Preserve evidence', active: true, set_at: '2026-01-01T00:00:00Z' }
+  let currentHold = hold
+  holds.mockImplementation(async () => [currentHold])
+  const release = vi.spyOn(client, 'releaseLegalHold')
+    .mockRejectedValueOnce(new ControlsError('Case changed. Try again.', 409))
+    .mockImplementation(async () => {
+      currentHold = { ...hold, active: false }
+      return currentHold
+    })
+  const { rerender } = render(<CaseGovernance {...props}/>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Release' }))
+  const ticket = screen.getByRole('textbox', { name: 'Release ticket ID' })
+  fireEvent.change(ticket, { target: { value: '  CASE-45  ' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Release reason' }), { target: { value: 'Review complete' } })
+  fireEvent.submit(ticket.closest('form')!)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Case changed')
+  expect(ticket).toHaveValue('  CASE-45  ')
+  rerender(<CaseGovernance {...props} view={{ ...view, revision: 5 }}/>)
+  fireEvent.submit(ticket.closest('form')!)
+  await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Release ticket ID' })).not.toBeInTheDocument())
+  expect(release.mock.calls).toEqual([
+    [view.case_id, hold, 'CASE-45', 'Review complete', 4],
+    [view.case_id, hold, 'CASE-45', 'Review complete', 5],
+  ])
+})

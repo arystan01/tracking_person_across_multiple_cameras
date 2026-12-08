@@ -20,6 +20,7 @@ from javes_contracts import (
 )
 
 from .ground import configured_walk_path, floor_scale
+from .positioning import hypothesis_rank
 
 
 def _mime(data: bytes) -> str:
@@ -37,7 +38,7 @@ def _best(result: StepResult) -> Hypothesis | None:
         return next((item for item in result.hypotheses if item.id == result.best), None)
     eligible = [item for item in result.hypotheses if not item.requires_confirmation]
     pool = eligible or result.hypotheses
-    return min(pool, key=lambda item: (-item.score, item.id)) if pool else None
+    return min(pool, key=hypothesis_rank) if pool else None
 
 
 def _last_observation(
@@ -203,12 +204,12 @@ def _geometry_is_continuous(
     hypothesis: Hypothesis,
     visit_index: int,
     graph: SiteGraph,
+    configured: list[tuple[float, float]],
 ) -> bool:
     transition = hypothesis.transitions[visit_index - 1]
     geometry = transition.geometry
     if geometry is None or geometry.source != "WALK_GRAPH":
         return False
-    configured = configured_walk_path(geometry.walk_edge_ids, graph)
     if len(configured) < 2:
         return False
     start = _endpoint_for_visit(
@@ -246,43 +247,42 @@ def _route_elements(
     graph: SiteGraph,
     floor_id: str,
     positions: dict[str, tuple[float, float]],
-    role: str,
-    dashed: bool,
 ) -> list[str]:
     elements: list[str] = []
     colour = "#d97706"
-    width = "3" if dashed else "5"
     for index in range(1, len(hypothesis.visits)):
         previous, current = hypothesis.visits[index - 1], hypothesis.visits[index]
         transition = hypothesis.transitions[index - 1] if index - 1 < len(hypothesis.transitions) else None
         pieces: list[tuple[list[tuple[float, float]], bool, str]] = []
+        geometry = transition.geometry if transition is not None else None
+        configured = (
+            configured_walk_path(geometry.walk_edge_ids, graph, clipped_to=geometry.points)
+            if geometry is not None and geometry.floor_id == floor_id
+            else []
+        )
+        continuous = bool(configured) and _geometry_is_continuous(hypothesis, index, graph, configured)
         if (
-            transition is not None
-            and transition.geometry is not None
-            and transition.geometry.floor_id == floor_id
-            and _geometry_is_continuous(hypothesis, index, graph)
+            geometry is not None
+            and continuous
         ):
-            configured = configured_walk_path(
-                transition.geometry.walk_edge_ids, graph
-            )
             pieces = [
                 (
                     configured,
-                    transition.geometry.approximate,
-                    ",".join(transition.geometry.walk_edge_ids),
+                    geometry.approximate,
+                    ",".join(geometry.walk_edge_ids),
                 )
             ]
         for points, approximate, edge_label in pieces:
             dash = ' stroke-dasharray="10 7"'
             if len(points) >= 2:
                 elements.append(
-                    f'<polyline data-role="{role}" data-edge="{escape(edge_label)}" '
+                    f'<polyline data-role="inferred-path" data-edge="{escape(edge_label)}" '
                     f'data-kind="{escape(transition.kind if transition else "UNKNOWN")}" '
                     f'data-source="{escape(transition.geometry.source if transition and transition.geometry else "UNKNOWN")}" '
                     f'data-from="{escape(previous.t_out.isoformat())}" '
                     f'data-to="{escape(current.t_in.isoformat())}" '
                     f'data-approximate="{str(approximate).lower()}" points="{" ".join(_point(item) for item in points)}" '
-                    f'fill="none" stroke="{colour}" stroke-width="{width}" stroke-linecap="round" '
+                    f'fill="none" stroke="{colour}" stroke-width="5" stroke-linecap="round" '
                     f'stroke-linejoin="round"{dash}/>'
                 )
             elif points:
@@ -292,22 +292,6 @@ def _route_elements(
                     f'<g data-role="inter-floor"><circle cx="{x:.2f}" cy="{y:.2f}" r="9" fill="{colour}"/>'
                     f'<text x="{x + 12:.2f}" y="{y - 12:.2f}">{escape(label)}</text></g>'
                 )
-        if (
-            transition
-            and transition.geometry
-            and transition.geometry.floor_id == floor_id
-            and _geometry_is_continuous(hypothesis, index, graph)
-        ):
-            for alternative_index, edge_ids in enumerate(
-                transition.geometry.alternative_walk_edge_paths
-            ):
-                points = configured_walk_path(edge_ids, graph)
-                if len(points) >= 2:
-                    elements.append(
-                        f'<polyline data-role="alternative-path" data-edge="alternative-{alternative_index}" '
-                        f'points="{" ".join(_point(item) for item in points)}" fill="none" '
-                        f'stroke="#f59e0b" stroke-width="3" stroke-dasharray="5 7"/>'
-                    )
         flags = set(current.flags) | (set(transition.flags) if transition else set())
         for flag in sorted(flags & {"LONG_GAP", "GATE_OVERRIDE", "UNKNOWN"}):
             point = positions.get(current.camera)
@@ -325,17 +309,17 @@ def _route_elements(
             or geometry.source != "WALK_GRAPH"
         ):
             continue
-        configured = configured_walk_path(geometry.walk_edge_ids, graph)
+        configured = configured_walk_path(geometry.walk_edge_ids, graph, clipped_to=geometry.points)
         if len(configured) < 2:
             continue
         timestamp_from = transition.t_from.isoformat() if transition.t_from else ""
         timestamp_to = transition.t_to.isoformat() if transition.t_to else ""
         elements.append(
-            f'<polyline data-role="{role}" data-edge="{escape(",".join(geometry.walk_edge_ids))}" '
+            f'<polyline data-role="inferred-path" data-edge="{escape(",".join(geometry.walk_edge_ids))}" '
             f'data-kind="GAP" data-source="{escape(geometry.source)}" '
             f'data-from="{escape(timestamp_from)}" data-to="{escape(timestamp_to)}" '
             f'data-approximate="true" points="{" ".join(_point(item) for item in configured)}" '
-            f'fill="none" stroke="{colour}" stroke-width="{width}" stroke-linecap="round" '
+            f'fill="none" stroke="{colour}" stroke-width="5" stroke-linecap="round" '
             'stroke-linejoin="round" stroke-dasharray="10 7"/>'
         )
     return elements
@@ -543,6 +527,9 @@ def _legend_element(
         elif layer == RouteLayer.LAST_POSITION:
             sample = f'<circle cx="17" cy="{y}" r="7" fill="#fff" stroke="#111827" stroke-width="3"/>'
             label = "Last confirmed position"
+        elif layer == RouteLayer.MANUAL_SIGHTINGS:
+            sample = f'<path d="M17 {y - 7}l7 7-7 7-7-7z" fill="#fef3c7" stroke="#92400e" stroke-width="2"/>'
+            label = "Manual sighting, unverified"
         else:
             sample = f'<rect x="8" y="{y - 6}" width="16" height="12" rx="2" fill="#475569"/>'
             label = "Camera involved in this search"
@@ -608,21 +595,10 @@ def render_route_maps(
         floor_has_inferred = False
         observed_elements: list[str] = []
         inferred_elements: list[str] = []
-        # Competing hypotheses remain available in the Controls response, but
-        # drawing all of them on the primary operator map makes their inferred
-        # geometry look like extra movement by the selected person.  The main
-        # SVG therefore renders only ``best``.  Hidden path alternatives that
-        # belong to a transition of that best hypothesis are still rendered by
-        # ``_route_elements`` as local corridor alternatives.
+        # Alternative hypotheses and corridors remain in the route DTO.
+        # The primary map shows the selected trajectory and its inferred path.
         if best:
-            inferred_elements = _route_elements(
-                best,
-                graph,
-                floor_id,
-                positions,
-                "inferred-path",
-                False,
-            )
+            inferred_elements = _route_elements(best, graph, floor_id, positions)
             observed_elements = _observed_elements(best, floor_id)
             content.append('<g data-role="best-route">')
             if inferred_elements:
@@ -643,6 +619,23 @@ def render_route_maps(
             content.append(_camera_element(camera, camera_state, point))
         if floor_camera_count:
             shown_layers.add(RouteLayer.CAMERAS)
+
+        floor_manual_sightings = []
+        for report in step_result.state.manual_sightings:
+            nodes = report.location_nodes(graph)
+            point = next((positions[node_id] for node_id in nodes if node_id in positions), None)
+            if point is None:
+                continue
+            x, y = point
+            at = report.observed_at.strftime("%H:%M:%S UTC")
+            floor_manual_sightings.append(
+                f'<g data-role="manual-sighting" transform="translate({x:.2f} {y:.2f})">'
+                '<path d="M0 -8l8 8-8 8-8-8z" fill="#fef3c7" stroke="#92400e" stroke-width="2"/>'
+                f'<text x="13" y="-10">{escape(f"Unverified report · {at}")}</text></g>'
+            )
+        if floor_manual_sightings:
+            shown_layers.add(RouteLayer.MANUAL_SIGHTINGS)
+            content.extend(floor_manual_sightings)
 
         last_position = presentation.last_confirmed_position
         position_on_floor = bool(
@@ -694,6 +687,8 @@ def render_route_maps(
             floor_layers.append(RouteLayer.LAST_POSITION)
         if floor_camera_count:
             floor_layers.append(RouteLayer.CAMERAS)
+        if floor_manual_sightings:
+            floor_layers.append(RouteLayer.MANUAL_SIGHTINGS)
         if floor_layers:
             content.append(
                 _legend_element(
@@ -726,6 +721,8 @@ def render_route_maps(
             )
         else:
             alt_text = f"Search map on floor {floor_id}; no confirmed position"
+        if floor_manual_sightings:
+            alt_text += " Includes unverified manually reported sightings."
         maps.append(
             RenderedFloorMap(
                 floor_id=floor_id,

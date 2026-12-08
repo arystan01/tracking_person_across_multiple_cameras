@@ -327,6 +327,14 @@
     },
     {
       "consumer": "Dashboard",
+      "method": "POST",
+      "owner": "Controls",
+      "path": "/v1/cases/{case_id}/manual-sightings",
+      "request": "ManualSighting",
+      "response": "CaseView"
+    },
+    {
+      "consumer": "Dashboard",
       "method": "GET",
       "owner": "Controls",
       "path": "/v1/cases/{case_id}/reference",
@@ -403,6 +411,7 @@
       "LegalHoldView",
       "LoginRequest",
       "LoginResponse",
+      "ManualSighting",
       "ProblemDetails",
       "ReferenceImageUploadResponse",
       "ReleaseLegalHoldBody",

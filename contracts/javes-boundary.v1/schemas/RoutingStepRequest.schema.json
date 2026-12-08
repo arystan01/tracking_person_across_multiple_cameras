@@ -108,6 +108,14 @@
           "default": null,
           "title": "Last Known Zone"
         },
+        "manual_sightings": {
+          "items": {
+            "$ref": "#/$defs/ManualSighting"
+          },
+          "maxItems": 32,
+          "title": "Manual Sightings",
+          "type": "array"
+        },
         "operator_closed": {
           "default": false,
           "title": "Operator Closed",
@@ -377,6 +385,100 @@
       ],
       "title": "HypothesisStatus",
       "type": "string"
+    },
+    "ManualSighting": {
+      "additionalProperties": false,
+      "properties": {
+        "camera_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera Id"
+        },
+        "confidence": {
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "node_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node Id"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "sighting_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Sighting Id",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "WITNESS",
+            "SECURITY_STAFF"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "uncertainty_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 600.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uncertainty S"
+        },
+        "zone_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone Id"
+        }
+      },
+      "required": [
+        "sighting_id",
+        "observed_at",
+        "confidence",
+        "source"
+      ],
+      "title": "ManualSighting",
+      "type": "object"
     },
     "MapPosition": {
       "additionalProperties": false,
@@ -828,6 +930,13 @@
           "title": "Confirmed Tracklet Ids",
           "type": "array"
         },
+        "deferred_finite_results": {
+          "items": {
+            "$ref": "#/$defs/ProbeResult"
+          },
+          "title": "Deferred Finite Results",
+          "type": "array"
+        },
         "done": {
           "default": false,
           "title": "Done",
@@ -844,6 +953,14 @@
           "default": 0,
           "title": "Id Counter",
           "type": "integer"
+        },
+        "manual_sightings": {
+          "items": {
+            "$ref": "#/$defs/ManualSighting"
+          },
+          "maxItems": 32,
+          "title": "Manual Sightings",
+          "type": "array"
         },
         "mode": {
           "$ref": "#/$defs/SearchMode",
@@ -1418,6 +1535,12 @@
           "title": "Clipped Out",
           "type": "boolean"
         },
+        "competing_candidates": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Competing Candidates",
+          "type": "integer"
+        },
         "entry_edges": {
           "items": {
             "type": "string"
@@ -1473,6 +1596,13 @@
           ],
           "title": "Source",
           "type": "string"
+        },
+        "source_probe_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Probe Ids",
+          "type": "array"
         },
         "t_in": {
           "format": "date-time",

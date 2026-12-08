@@ -93,6 +93,7 @@ class ExtractionBundle:
     tracks: tuple[ExtractedTrack, ...]
 
     def to_bytes(self) -> bytes:
+        records: list[dict[str, object]] = []
         manifest = {
             "format_version": EXTRACTION_FORMAT_VERSION,
             "fingerprint": self.fingerprint,
@@ -102,7 +103,7 @@ class ExtractionBundle:
             "requested_s": self.requested_s,
             "archive_id": self.archive_id,
             "timestamps": [item.isoformat() for item in self.timestamps],
-            "tracks": [],
+            "tracks": records,
         }
         output = io.BytesIO()
         with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -117,7 +118,7 @@ class ExtractionBundle:
                 if track.best_crop_jpeg is not None:
                     crop_name = f"crops/{index:05d}.jpg"
                     archive.writestr(crop_name, track.best_crop_jpeg)
-                manifest["tracks"].append(
+                records.append(
                     {
                         "source_track_id": track.source_track_id,
                         "first_ts": track.first_ts.isoformat(),

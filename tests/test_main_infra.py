@@ -9,16 +9,19 @@ import pytest
 from javes_contracts import (
     Anchors,
     ArtifactRef,
+    Candidate,
     CaseCommandBody,
     CaseWindow,
     CreateCaseBody,
     CreateLegalHoldBody,
     CutClipCommand,
     LastKnown,
+    MapPosition,
     ProbeRequest,
     ProbeResult,
     ProbeStatus,
     ReviewDecisionBody,
+    Tracklet,
     RevokeDecisionBody,
     ReleaseLegalHoldBody,
 )
@@ -34,6 +37,7 @@ from javes_main.adapters.system import FixedClock
 from javes_main.domain import CaseLifecycle, JobState, OutboxTopic, ProbeResultRecord
 from javes_main.persistence import RevisionConflict
 from javes_main.persistence.sqlalchemy import SqlAlchemyRepository
+from javes_main.scheduler_cli import run_scheduler_once
 from javes_contracts import CameraDef, EdgeDef, MapDef, MapFloor, SiteGraph
 from javes_routing.core.params import RoutingParams
 from tests.support.fake_workers import (
@@ -108,6 +112,45 @@ def system():
             )
         ],
     )
+
+
+@pytest.mark.parametrize("operator_closes", [False, True])
+def test_deferred_finite_sighting_gets_a_clip_on_batch_completion(operator_closes: bool) -> None:
+    site = graph().model_copy(update={"edges": []})
+    site.cameras["A"].overlap_camera_ids = ["B"]
+    site.cameras["B"].overlap_camera_ids = ["A"]
+    app = build_in_memory_system(graph=site, params=RoutingParams(K=2), now=BASE + timedelta(seconds=10))
+    request = create_body().model_copy(update={"window": CaseWindow(start=BASE, end=BASE + timedelta(seconds=5))})
+    app.manager.create_case(request, idempotency_key="finite-clip-create")
+    app.outbox_dispatcher.drain()
+    app.routing_dispatcher.drain()
+    jobs = {job.payload.probe.camera: job for job in app.repository.list_jobs(request.case_id)}
+    first, other = jobs["A"], jobs["B"]
+    sighting = Tracklet(id="finite-sighting", camera="A", t_in=BASE, t_out=BASE + timedelta(seconds=3),
+                        bbox_first=(10, 10, 20, 40), bbox_last=(15, 10, 20, 40),
+                        clip_ref=ArtifactRef(archive_id="archive-A").model_dump(exclude_none=True))
+    result = ProbeResult(probe_id=first.payload.probe.probe_id, status="DONE", tracklets=[sighting],
+                         candidates=[Candidate(id="finite-candidate", tracklet_id=sighting.id, score=0.95)])
+    app.manager.submit_probe_result(first.job_id, result)
+    app.routing_dispatcher.drain()
+    assert app.repository.get(request.case_id).routing_state.deferred_finite_results == [result]
+    assert not app.manager.get_view(request.case_id).clips
+
+    if operator_closes:
+        app.manager.command(request.case_id, CaseCommandBody(
+            command_id="finite-clip-close", action="CLOSE", operator_id=request.operator_id,
+            occurred_at=BASE + timedelta(seconds=10),
+        ), idempotency_key="finite-clip-close")
+    else:
+        app.manager.submit_probe_result(other.job_id, ProbeResult(probe_id=other.payload.probe.probe_id, status="DONE"))
+    app.routing_dispatcher.drain()
+    app.outbox_dispatcher.drain()
+    app.routing_dispatcher.drain()
+    view = app.manager.get_view(request.case_id)
+    clip, = view.clips
+    assert clip["camera_id"] == "A" and clip["candidate_id"] == "finite-candidate"
+    assert clip["status"] == "READY" and clip["state"] == "HOLD"
+    assert not app.repository.get(request.case_id).routing_state.deferred_finite_results
 
 
 def test_case_manager_end_to_end_with_all_fakes():
@@ -267,6 +310,34 @@ def test_case_manager_end_to_end_with_all_fakes():
     assert app.repository.list_probe_results("case-1") == []
 
 
+def test_deleted_case_redacts_last_known_geometry():
+    app = system()
+    body = create_body()
+    body.last_known = LastKnown(
+        camera_id="A",
+        time=BASE,
+        bbox_xywh=(10, 20, 20, 40),
+        footpoint_px=(20, 60),
+        map_position=MapPosition(x=100, y=200, floor_id="1F"),
+    )
+    app.manager.create_case(body, idempotency_key="create-geometry")
+    app.manager.command(
+        body.case_id,
+        CaseCommandBody(
+            command_id="delete-geometry",
+            action="DELETE",
+            operator_id=body.operator_id,
+            occurred_at=BASE + timedelta(seconds=60),
+        ),
+        idempotency_key="delete-geometry",
+    )
+    app.outbox_dispatcher.drain()
+    stored = app.repository.get(body.case_id)
+    assert stored.lifecycle == CaseLifecycle.DELETED
+    assert stored.request.last_known == LastKnown(camera_id="__deleted__", time=BASE)
+    assert any(event["event_type"] == "CASE_DELETED" for event in app.manager.get_events(body.case_id))
+
+
 def test_duplicate_worker_result_and_api_request_are_idempotent():
     app = system()
     first = app.manager.create_case(create_body(), idempotency_key="create-1")
@@ -307,6 +378,40 @@ def test_uncorrelated_perception_evidence_is_persisted_raw_but_not_routed():
     case = app.repository.get("case-1")
     assert bad_tracklet.id not in case.tracklets
     assert case.candidates == {}
+
+
+@pytest.mark.parametrize("abandoned", [False, True])
+def test_scheduler_publishes_terminal_probe_result_without_a_worker(abandoned):
+    app = system()
+    app.manager.create_case(create_body(), idempotency_key="abandoned-probe-create")
+    app.outbox_dispatcher.drain()
+    app.routing_dispatcher.drain()
+    job, = app.repository.list_jobs("case-1", states={JobState.PENDING.value})
+    if abandoned:
+        app.repository.claim_jobs(
+            worker_id="lost-worker", now=app.clock.now(),
+            lease_expires_at=app.clock.now() + timedelta(seconds=2), limit=1,
+        )
+        leased = app.repository.get_job(job.job_id)
+        leased.max_attempts = leased.attempt
+        app.repository.save_job(leased)
+        app.clock.set(app.clock.now() + timedelta(seconds=3))
+        expected_status = ProbeStatus.UNAVAILABLE
+        expected_error = "LEASE_ATTEMPTS_EXHAUSTED"
+    else:
+        app.clock.set(job.payload.deadline + timedelta(seconds=1))
+        expected_status = ProbeStatus.TIMEOUT
+        expected_error = "JOB_DEADLINE_EXPIRED"
+
+    run_scheduler_once(app)
+    run_scheduler_once(app)
+    records = app.repository.list_probe_results("case-1")
+    terminal, = [record.result for record in records if record.job_id == job.job_id]
+    assert terminal.status == expected_status
+    assert terminal.error_code == expected_error
+    state = app.repository.get("case-1").routing_state
+    assert job.payload.probe.probe_id not in {probe.probe_id for probe in state.pending_probes}
+    assert any(window.probe_id == job.payload.probe.probe_id for window in state.probed_windows)
 
 
 def test_reject_before_clip_cut_finishes_is_applied_after_hold_arrives():

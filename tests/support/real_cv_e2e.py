@@ -53,7 +53,7 @@ def require_real_cv() -> None:
         if importlib.util.find_spec(module) is None
     ]
     if missing:
-        pytest.skip(f"missing real-CV dependencies: {', '.join(missing)}")
+        pytest.fail(f"missing real-CV dependencies: {', '.join(missing)}", pytrace=False)
 
 
 def nvidia_pixel_to_map_homographies(
