@@ -7,9 +7,14 @@ export const label = (value?: string | null) => value
   : 'Unavailable'
 
 const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Seoul' })
+const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Seoul' })
 export function time(value?: string) {
   const parsed = value ? Date.parse(value) : NaN
   return Number.isFinite(parsed) ? clock.format(parsed) : '—'
+}
+export function dateTime(value?: string) {
+  const parsed = value ? Date.parse(value) : NaN
+  return Number.isFinite(parsed) ? `${day.format(parsed)}, ${clock.format(parsed)}` : '—'
 }
 export const pendingReview = (candidate: Candidate) => candidate.decision_state === 'UNREVIEWED'
 
@@ -97,7 +102,7 @@ function CameraPanel({ view, client, cycle }: { view: CaseView; client?: Control
   )
 }
 
-function RoutePanel({ view, client }: { view: CaseView; client?: Controls }) {
+function RoutePanel({ view, client, onPick }: { view: CaseView; client?: Controls; onPick?: (candidate: Candidate) => void }) {
   const [floor, setFloor] = useState<string>()
   const [zoom, setZoom] = useState(1)
   const map = view.rendered_route_maps.find((item) => item.floor_id === floor) ?? view.rendered_route_maps[0]
@@ -119,11 +124,14 @@ function RoutePanel({ view, client }: { view: CaseView; client?: Controls }) {
         <img src={src} alt={map?.alt_text || 'Case route map'}/>
       </div> : <div className="media-empty"><Map size={28}/><strong>{error || (map ? 'Loading route map…' : 'Route map unavailable')}</strong></div>}
     </div>
-    <RouteSightings view={view}/>
+    <RouteSightings view={view} client={client} onPick={onPick}/>
   </div>
 }
 
-function RouteSightings({ view }: { view: CaseView }) {
+function RouteSightings({ view, client, onPick }: { view: CaseView; client?: Controls; onPick?: (candidate: Candidate) => void }) {
+  const [clipId, setClipId] = useState<string>()
+  const publishedClips = (view.clips ?? []).filter((clip) => clip.state === 'CONFIRMED' && clip.status === 'READY' && clip.url)
+  const selectedClip = publishedClips.find((clip) => clip.clip_id === clipId)
   const visits = view.best_hypothesis?.visits ?? []
   const lastObserved = view.estimate?.last_observed_camera
   const estimateTime = view.route_presentation?.search_area_as_of
@@ -138,10 +146,22 @@ function RouteSightings({ view }: { view: CaseView }) {
       {view.estimate?.valid_until && ' Valid until ' + time(view.estimate.valid_until) + ' KST.'}</p>}
     {visits.length > 0 && <details>
       <summary>Route sightings ({visits.length})</summary>
-      <ol>{visits.map((visit, index) => <li key={visit.visit_id ?? visit.id ?? index}>
-        {visit.camera_id ?? visit.camera ?? 'Camera unavailable'} · {time(visit.t_in)} KST
-        {visit.source === 'LAST_KNOWN' && ' · Reported last known'}
-      </li>)}</ol>
+      <ol>{visits.map((visit, index) => {
+        const camera = visit.camera_id ?? visit.camera ?? 'Camera unavailable'
+        const candidates = view.candidates.filter((item) => visit.tracklet_ids?.includes(item.tracklet_id))
+        const clips = publishedClips.filter((clip) => clip.tracklet_id && visit.tracklet_ids?.includes(clip.tracklet_id)
+          && !(onPick && candidates.some((candidate) => candidate.candidate_id === clip.candidate_id)))
+        return <li key={visit.visit_id ?? visit.id ?? index}>
+          {camera} · {time(visit.t_in)} KST
+          {visit.source === 'LAST_KNOWN' && ' · Reported last known'}
+          {onPick && candidates.map((candidate, position) => <button type="button" className="secondary" key={candidate.candidate_id}
+            aria-label={`Open evidence for sighting ${index + 1}, ${camera}, candidate ${position + 1}`}
+            onClick={() => onPick(candidate)}>Open evidence{candidates.length > 1 ? ` ${position + 1}` : ''}</button>)}
+          {client && clips.map((clip, position) => <button type="button" className="secondary" key={clip.clip_id}
+            aria-label={`Play clip ${position + 1} for sighting ${index + 1}, ${camera}`}
+            onClick={() => setClipId(clip.clip_id)}>Play clip{clips.length > 1 ? ` ${position + 1}` : ''}</button>)}
+        </li>
+      })}</ol>
     </details>}
     {alternatives.length > 0 && <details>
       <summary>Alternative routes ({alternatives.length})</summary>
@@ -149,6 +169,9 @@ function RouteSightings({ view }: { view: CaseView }) {
         {route.visits.map((visit) => visit.camera_id ?? visit.camera ?? 'Unknown camera').join(' → ')}
       </li>)}</ol>
     </details>}
+    {client && selectedClip?.url && <Modal title={`${selectedClip.camera_id ?? 'Camera'} sighting clip`} close={() => setClipId(undefined)}>
+      <VideoPlayback client={client} path={selectedClip.url} title="Sighting clip"/>
+    </Modal>}
   </div>
 }
 
@@ -187,8 +210,9 @@ function MergedVideoPanel({ view, client, requestExport, busy }: {
   </div>
 }
 
-export function Workspace({ view, client, cycle, requestExport, busy }: {
+export function Workspace({ view, client, cycle, requestExport, busy, onPick }: {
   view: CaseView; client?: Controls; cycle: number; requestExport?: () => void; busy?: boolean
+  onPick?: (candidate: Candidate) => void
 }) {
   const recorded = ['CLOSED', 'SAVED', 'EXPORTING'].includes(view.lifecycle)
   const [tab, setTab] = useState<'cameras' | 'route'>(
@@ -208,7 +232,7 @@ export function Workspace({ view, client, cycle, requestExport, busy }: {
     {tab === 'cameras' ? recorded
       ? <MergedVideoPanel view={view} client={client} requestExport={requestExport} busy={busy}/>
       : <CameraPanel view={view} client={client} cycle={cycle}/>
-    : <RoutePanel view={view} client={client}/>}
+    : <RoutePanel view={view} client={client} onPick={onPick}/>}
     <div className="panel-foot"><span>{recorded ? 'Recorded case evidence' : <><i className={'dot ' + (frameCount ? 'green' : '')}/>{frameCount} {'published feed' + (frameCount === 1 ? '' : 's')}</>}</span><span>All times KST</span></div>
   </section>
 }
@@ -226,7 +250,7 @@ export function ReviewQueue({ items, onPick }: { items: Candidate[]; onPick: (ca
     <div className="queue-list">
       {visible.map((candidate) => <button className="candidate" onClick={() => onPick(candidate)} key={candidate.candidate_id}>
         <span className="candidate-icon"><Eye size={17}/></span>
-        <span className="candidate-copy"><strong>{candidate.camera_id ?? 'Unknown camera'}</strong><small>{time(candidate.t_start ?? undefined)} · {pendingReview(candidate) ? 'Pending' : label(candidate.decision_state)}</small></span>
+        <span className="candidate-copy"><strong>{candidate.camera_id ?? 'Unknown camera'}</strong><small>{time(candidate.t_start ?? undefined)} · {pendingReview(candidate) ? (candidate.flags?.includes('EARLY_REVIEW') ? 'Review suggested' : 'Pending') : label(candidate.decision_state)}</small></span>
         <span className="match">{candidate.appearance_score == null ? 'Score unavailable' : candidate.appearance_score.toFixed(3)}</span>
         <ChevronRight size={15}/>
       </button>)}
@@ -260,17 +284,38 @@ function VideoPlayback({ client, path, title, download }: {
   </>
 }
 
-function CandidateThumbnail({ client, path }: { client: Controls; path?: string }) {
-  const { src } = useMedia(client, path, 'image/*')
-  return src ? <img className="candidate-thumbnail" src={src} alt="Candidate crop from Controls"/> : null
+export function EvidenceImage({ client, path, alt }: { client: Controls; path?: string | null; alt: string }) {
+  const { src, error } = useMedia(client, path ?? undefined, 'image/*')
+  return src ? <img src={src} alt={alt}/>
+    : <p className="muted">{!path ? 'Image unavailable' : error ?? 'Loading image…'}</p>
 }
 
-export function CandidateDialog({ candidate, clip, client, close, submit, canReview, busy, error }: {
-  candidate: Candidate; clip?: Clip; client?: Controls; close: () => void; submit: (decision: Decision) => void;
-  canReview: boolean; busy: boolean; error?: string
+function EvidenceComparison({ client, reference, crops }: {
+  client: Controls; reference?: string | null; crops: string[]
 }) {
-  return <Modal title="Candidate review" close={close}>
-    {client && <CandidateThumbnail client={client} path={candidate.thumbnail_refs?.[0]}/>}
+  const [selected, setSelected] = useState(0)
+  const index = Math.min(selected, Math.max(crops.length - 1, 0))
+  return <div className="evidence-comparison">
+    <figure><EvidenceImage client={client} path={reference} alt="Reference photo of the missing person"/>
+      <figcaption>Reference photo</figcaption></figure>
+    <figure><EvidenceImage client={client} path={crops[index]} alt={`Candidate crop ${index + 1}`}/>
+      <figcaption>Candidate</figcaption>
+      {crops.length > 1 && <label>Crop <select value={index} onChange={(event) => setSelected(Number(event.target.value))}>
+        {crops.map((path, position) => <option value={position} key={path}>{position + 1} of {crops.length}</option>)}
+      </select></label>}
+    </figure>
+  </div>
+}
+
+export function CandidateDialog({ candidate, reference, clip, client, close, submit, canReview, busy, error }: {
+  candidate: Candidate; clip?: Clip; client?: Controls; close: () => void; submit: (decision: Decision) => void;
+  canReview: boolean; busy: boolean; error?: string; reference?: string | null
+}) {
+  return <Modal title="Candidate review" close={close} className="review-dialog">
+    {client && <EvidenceComparison key={candidate.candidate_id} client={client} reference={reference} crops={candidate.thumbnail_refs ?? []}/>}
+    {candidate.flags?.includes('LONG_GAP') && <p className="notice" role="status">
+      Long gap before this sighting. Compare the reference photo and clip before confirming the match.
+    </p>}
     <dl className="candidate-details">
       <div><dt>Candidate</dt><dd>{candidate.candidate_id}</dd></div>
       <div><dt>Camera</dt><dd>{candidate.camera_id ?? 'Unknown'}</dd></div>

@@ -11,11 +11,13 @@ const userSchema = z.object({
 export type User = z.infer<typeof userSchema>
 export type Session = { user: User; expires_at: string; csrf_token: string }
 export type Account = Pick<User, 'user_id' | 'username' | 'role' | 'must_change_password'> & { active: boolean }
-export type SiteCatalog = {
-  site_id: string; site_version: string; display_name: string; timezone: string
-  cameras: { camera_id: string; display_name: string; floor_id?: string | null; zone_id?: string | null }[]
-  zones: string[]
-}
+const siteCatalogSchema = z.object({
+  site_id: z.string(), site_version: z.string(), display_name: z.string(), timezone: z.string(),
+  cameras: z.array(z.object({ camera_id: z.string(), display_name: z.string(), floor_id: z.string().nullish(), zone_id: z.string().nullish() }).passthrough()),
+  zones: z.array(z.string()),
+  recording_window: z.object({ start: z.string().datetime({ offset: true }), end: z.string().datetime({ offset: true }) }).nullish(),
+}).passthrough()
+export type SiteCatalog = z.infer<typeof siteCatalogSchema>
 export type CaseSummary = {
   case_id: string; target_id: string; site_id: string; site_version: string
   lifecycle: string; mode?: string | null; created_at: string; updated_at: string
@@ -39,9 +41,9 @@ export type Candidate = {
 export type RouteMap = { floor_id: string; url: string; alt_text: string; width?: number; height?: number }
 export type Clip = {
   clip_id: string; candidate_id?: string | null; status: string; state?: string | null
-  camera_id?: string | null; t_start?: string; error_code?: string | null; url?: string | null
+  tracklet_id?: string | null; camera_id?: string | null; t_start?: string; error_code?: string | null; url?: string | null
 }
-type RouteVisit = { id?: string; visit_id?: string; camera?: string; camera_id?: string; t_in: string; source?: string }
+type RouteVisit = { id?: string; visit_id?: string; camera?: string; camera_id?: string; t_in: string; source?: string; tracklet_ids?: string[] }
 type RouteHypothesis = { id?: string; visits: RouteVisit[] }
 export type CaseView = {
   case_id: string; revision: number; route_revision: number; lifecycle: string
@@ -55,6 +57,7 @@ export type CaseView = {
   best_hypothesis?: RouteHypothesis | null; alternatives?: RouteHypothesis[]
   estimate?: { last_observed_camera?: string | null; last_observed_time?: string | null; valid_until?: string | null } | null
   route_presentation?: { position_state?: 'OBSERVED' | 'LAST_SEEN' | 'LOST' | 'UNKNOWN'; shown_layers?: string[]; search_area_as_of?: string | null } | null
+  manual_sightings?: ManualSighting[]
   clips?: Clip[]
   export?: { export_request_id?: string | null; status?: string; url?: string | null; error_code?: string | null } | null
 }
@@ -66,6 +69,11 @@ export type CaseInput = {
   profile: 'ADULT' | 'CHILD' | 'ELDERLY'
 }
 export type Decision = 'CONFIRM' | 'REJECT'
+export type ManualSightingInput = {
+  camera_id?: string | null; zone_id?: string | null; node_id?: string | null
+  observed_at: string; uncertainty_s?: number | null; confidence: number; source: 'WITNESS' | 'SECURITY_STAFF'
+}
+type ManualSighting = ManualSightingInput & { sighting_id: string }
 export type Command = 'CLOSE' | 'EXPORT' | 'DELETE'
 export type DecisionRecord = {
   decision_id: string; candidate_id: string; tracklet_id: string; decision: Decision
@@ -90,6 +98,12 @@ const candidateSchema = z.object({
   clip_status: z.string().nullish(), clip_state: z.string().nullish(),
   thumbnail_refs: z.array(z.string()).optional(),
 }).passthrough()
+const routeSchema = z.object({
+  id: z.string().optional(), visits: z.array(z.object({
+    id: z.string().optional(), visit_id: z.string().optional(), camera: z.string().optional(), camera_id: z.string().optional(),
+    t_in: z.string(), source: z.string().optional(), tracklet_ids: z.array(z.string()).optional(),
+  }).passthrough()),
+}).passthrough()
 const caseViewSchema = z.object({
   case_id: z.string(), revision: z.number(), route_revision: z.number(), lifecycle: z.string(),
   mode: z.string().nullish(), done: z.boolean().default(false), stop_reason: z.string().nullish(),
@@ -101,7 +115,12 @@ const caseViewSchema = z.object({
   search_progress: z.object({ jobs_total: z.number().optional(), jobs_by_state: z.record(z.string(), z.number()).optional(), processed_camera_seconds: z.number().optional(), processing_status: z.string().optional(), processing_message: z.string().optional(), active_video_jobs: z.number().optional(), routing_failures: z.number().optional() }).passthrough().default({}),
   errors: z.array(z.object({ message: z.string().nullish(), error: z.string().nullish(), code: z.string().nullish(), camera_id: z.string().nullish() }).passthrough()).default([]),
   unobserved_windows: z.array(z.object({ camera_id: z.string().nullish(), t_from: z.string().nullish(), t_to: z.string().nullish(), reason: z.string().nullish() }).passthrough()).default([]),
-  best_hypothesis: z.any().nullish(), alternatives: z.array(z.any()).optional(), estimate: z.any().nullish(),
+  best_hypothesis: routeSchema.nullish(), alternatives: z.array(routeSchema).optional(), estimate: z.any().nullish(),
+  manual_sightings: z.array(z.object({
+    sighting_id: z.string(), camera_id: z.string().nullish(), zone_id: z.string().nullish(), node_id: z.string().nullish(),
+    observed_at: z.string(), uncertainty_s: z.number().nullish(), confidence: z.number(),
+    source: z.enum(['WITNESS', 'SECURITY_STAFF']),
+  }).passthrough()).optional(),
   route_presentation: z.any().nullish(), clips: z.array(z.any()).optional(), export: z.any().nullish(),
 }).passthrough()
 
@@ -161,7 +180,7 @@ export class Controls {
   session() { return this.json<Session>('/dashboard-api/session/me', undefined, z.object({ user: userSchema, expires_at: z.string(), csrf_token: z.string() })) }
   logout() { return this.json<void>('/dashboard-api/session/logout', { method: 'POST' }) }
   changePassword(current_password: string, new_password: string) { return this.json<void>('/dashboard-api/session/change-password', { body: { current_password, new_password }, key: crypto.randomUUID() }) }
-  sites(signal?: AbortSignal) { return this.json<SiteCatalog[]>('/v1/sites', { signal }) }
+  sites(signal?: AbortSignal) { return this.json<SiteCatalog[]>('/v1/sites', { signal }, z.array(siteCatalogSchema)) }
   accounts(signal?: AbortSignal) { return this.json<Account[]>('/v1/admin/users', { signal }) }
   createAccount(username: string, temporary_password: string, role: UserRole) { return this.json<Account>('/v1/admin/users', { body: { username, temporary_password, role }, key: crypto.randomUUID() }) }
   setRole(userId: string, role: UserRole) { return this.json<Account>('/v1/admin/users/' + encodeURIComponent(userId) + '/role', { method: 'PUT', body: { role }, key: crypto.randomUUID() }) }
@@ -217,6 +236,9 @@ export class Controls {
   revoke(id: string, record: DecisionRecord, reason: string, expected_case_revision: number) {
     const fields = { decision_id: record.decision_id, reason, expected_case_revision }
     return this.mutate(casePath(id) + '/decisions/' + encodeURIComponent(record.decision_id) + '/revoke', fields, (revocation_id, occurred_at) => ({ ...fields, revocation_id, occurred_at }), caseViewSchema)
+  }
+  reportSighting(id: string, input: ManualSightingInput) {
+    return this.mutate(casePath(id) + '/manual-sightings', input, (sighting_id) => ({ ...input, sighting_id }), caseViewSchema)
   }
   command(id: string, action: Command) {
     const fields = { action }

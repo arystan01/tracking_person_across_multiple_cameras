@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Activity, Aperture, ArrowUpRight, Bell, Check, ChevronsUpDown, CircleHelp, Crosshair, FolderKanban, LayoutGrid, LogOut, Plus, Radio, RefreshCw, Search, ShieldCheck, Users } from 'lucide-react'
-import { allowed, Controls, ControlsError, type CaseDetail, type CaseSummary, type CaseView, type Command, type Decision, type Session, type SiteCatalog } from './controls'
+import { Activity, Aperture, Bell, Check, ChevronsUpDown, CircleHelp, Crosshair, FolderKanban, LayoutGrid, LogOut, Plus, Radio, RefreshCw, ShieldCheck, Users } from 'lucide-react'
+import { allowed, Controls, ControlsError, type Candidate, type CaseDetail, type CaseSummary, type CaseView, type Command, type Decision, type Session, type SiteCatalog } from './controls'
 import { Accounts } from './Accounts'
 import { Audit } from './Audit'
 import { CaseIntake, preparePhoto } from './CaseIntake'
+import { CaseCommandDialog, commandLabels } from './CaseCommandDialog'
+import { CaseDetails } from './CaseDetails'
+import { caseName, CaseList } from './CaseList'
 import { CaseGovernance } from './CaseGovernance'
 import { SearchStages } from './SearchStages'
 import { SignIn, SignInLayout } from './SignIn'
@@ -11,7 +14,6 @@ import { CandidateDialog, CaseProgress, CaseVideo, label, Modal, pendingReview, 
 
 type Screen = 'monitoring' | 'cases' | 'accounts' | 'audit'
 const screenLabels: Record<Screen, string> = { monitoring: 'Monitoring', cases: 'Cases', accounts: 'Accounts', audit: 'Security audit' }
-const commandLabels: Record<Command, string> = { CLOSE: 'Close search', EXPORT: 'Request clip export', DELETE: 'Delete case' }
 const operationError = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong. Try again.'
 
 function PasswordChange({ client, done, signOut }: { client: Controls; done: () => void; signOut: () => void }) {
@@ -61,7 +63,7 @@ function NewCase({ close, client, sites, created }: {
   const upload = useRef<{ src: string; edits: string; file: File }>(undefined)
   const site = sites.find((item) => item.site_id + '@' + item.site_version === siteKey)
   const locations = Object.fromEntries([
-    ...(site?.cameras ?? []).map((item) => [item.camera_id, item.camera_id + ' · ' + item.display_name]),
+    ...(site?.cameras ?? []).map((item) => [item.camera_id, item.display_name === item.camera_id ? item.camera_id : item.camera_id + ' · ' + item.display_name]),
     ...(site?.zones ?? []).map((zone) => ['zone:' + zone, 'Zone · ' + zone]),
   ])
 
@@ -74,7 +76,7 @@ function NewCase({ close, client, sites, created }: {
         <option value="ADULT">Adult</option><option value="CHILD">Child</option><option value="ELDERLY">Elderly</option>
       </select></label>
     </div>
-    <CaseIntake locations={locations} submit={async ({ camera, known, end, photo }) => {
+    <CaseIntake locations={locations} locationKey={siteKey} period={site?.recording_window ?? undefined} submit={async ({ camera, known, end, photo }) => {
       if (!photo || !site) return
       setBusy(true)
       try {
@@ -172,11 +174,11 @@ function ConnectedWorkspace({ user, client, signOut, expiresAt }: { user: Sessio
   const [connectionError, setConnectionError] = useState('')
   const [caseListError, setCaseListError] = useState('')
   const [status, setStatus] = useState('')
-  const [query, setQuery] = useState('')
   const [cycle, setCycle] = useState(0)
   const [refresh, setRefresh] = useState(0)
   const selected = cases.find((item) => item.case_id === caseId)
   const pickedCandidate = active?.candidates.find((item) => item.candidate_id === picked)
+  const lifecycle = active?.lifecycle
 
   useEffect(() => {
     if (!canRead) return
@@ -227,18 +229,25 @@ function ConnectedWorkspace({ user, client, signOut, expiresAt }: { user: Sessio
   useEffect(() => {
     if (!canRead || !caseId || screen !== 'monitoring') return
     const abort = new AbortController()
-    client.detail(caseId, abort.signal).then(setDetail).catch(() => {})
+    client.detail(caseId, abort.signal).then((next) => {
+      if (!abort.signal.aborted) setDetail(next)
+    }).catch(() => {})
     return () => abort.abort()
-  }, [client, caseId, screen, canRead, refresh])
+  }, [client, caseId, screen, canRead, refresh, lifecycle])
 
   function openCase(id: string) {
-    if (caseId !== id) { setView(undefined); setDetail(undefined) }
+    if (caseId !== id) { setView(undefined); setDetail(undefined); setPicked(undefined) }
     setCaseId(id); setConnectionError(''); setStatus(''); setScreen('monitoring')
   }
 
   function openDialog(next: typeof dialog) {
     setActionError('')
     setDialog(next)
+  }
+
+  function openCandidate(candidate: Candidate) {
+    setPicked(candidate.candidate_id)
+    setActionError('')
   }
 
   async function decide(decision: Decision) {
@@ -272,15 +281,12 @@ function ConnectedWorkspace({ user, client, signOut, expiresAt }: { user: Sessio
     } finally { setBusy(false) }
   }
 
-  const lifecycle = active?.lifecycle
   const retained = ['CLOSED', 'EXPORTING', 'SAVED'].includes(lifecycle ?? '')
   const confirmedClips = retained ? (active?.clips ?? []).filter((clip) => clip.state === 'CONFIRMED') : []
   const actions: Command[] = []
   if (allowed(user, 'case.close') && (lifecycle === 'PREPARING' || lifecycle === 'SEARCHING')) actions.push('CLOSE')
   if (allowed(user, 'case.export') && ['CLOSED', 'SAVED'].includes(lifecycle ?? '')) actions.push('EXPORT')
   if (allowed(user, 'case.delete') && ['CLOSED', 'SAVED', 'FAILED'].includes(lifecycle ?? '')) actions.push('DELETE')
-  const visibleCases = cases
-    .filter((item) => [item.case_id, item.target_id, item.site_id, item.lifecycle].some((text) => text.toLowerCase().includes(query.toLowerCase().trim())))
   const canReview = allowed(user, 'case.review') && ['SEARCHING', 'CLOSED'].includes(lifecycle ?? '')
 
   return <div className="app-shell trace-console">
@@ -320,16 +326,11 @@ function ConnectedWorkspace({ user, client, signOut, expiresAt }: { user: Sessio
         : screen === 'cases' ? <>
           <div className="page-head"><div><h1>Search cases</h1><p>Open a case to view its route, camera frames and candidates.</p></div>
             {allowed(user, 'case.create') && <button className="primary" disabled={!sites.length} onClick={() => openDialog('create')}><Plus size={16}/> New case</button>}</div>
-          <section className="panel cases-panel"><label className="search"><Search size={17}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search cases" aria-label="Search cases"/></label>
-            {caseListError && <p className="notice error" role="alert">{caseListError}</p>}
-            {visibleCases.map((item) => <button className="case-row" onClick={() => openCase(item.case_id)} key={item.case_id}><FolderKanban size={20}/>
-              <span><strong>{item.target_id}</strong><small>{item.case_id} · {item.site_id}</small></span><span className="tag">{label(item.lifecycle)}</span><ArrowUpRight size={17}/></button>)}
-            {!visibleCases.length && !caseListError && <p className="muted">No cases match this view.</p>}
-          </section>
+          <CaseList cases={cases} sites={sites} error={caseListError} open={openCase}/>
         </> : active ? <>
           <div className="page-head">
             <div><div className="case-kicker"><Crosshair size={15}/>{active.case_id}<span className="tag">{label(active.lifecycle)}</span></div>
-              <h1>Case monitoring</h1><p>{selected?.target_id ?? active.case_id}{selected?.site_id && ' · ' + selected.site_id}
+              <h1>Case monitoring</h1><p>{selected ? caseName(selected) : active.case_id}{selected?.site_id && ' · ' + selected.site_id}
                 {detail && ' · ' + label(detail.profile) + ' · last known ' + (detail.last_known.camera_id ?? detail.last_known.zone_id ?? 'unknown') + ' at ' + time(detail.last_known.time) + ' KST'}</p></div>
             <div className="head-actions">
               <button className="secondary" onClick={() => setScreen('cases')}><FolderKanban size={16}/> All cases</button>
@@ -338,19 +339,21 @@ function ConnectedWorkspace({ user, client, signOut, expiresAt }: { user: Sessio
               </select>}
             </div>
           </div>
-          <SearchStages key={active.case_id} mode={active.mode} lifecycle={active.lifecycle} done={active.done} processingStatus={active.search_progress.processing_status}/>
+          <SearchStages key={'stages-' + active.case_id} mode={active.mode} lifecycle={active.lifecycle} done={active.done} processingStatus={active.search_progress.processing_status}/>
           <div className="case-strip">
             <div><span className="strip-icon lime"><Radio size={17}/></span><span><small>Search mode</small><strong>{label(active.mode ?? active.lifecycle)}</strong></span></div>
             <div><span className="strip-icon purple"><Crosshair size={17}/></span><span><small>Pending review</small><strong>{active.candidates.filter(pendingReview).length} candidates</strong></span></div>
             <div><span className="strip-icon amber"><Bell size={17}/></span><span><small>Coverage gaps</small><strong>{active.unobserved_windows.length} reported</strong></span></div>
           </div>
           <div className="operations">
-            <Workspace key={active.case_id} view={active} client={client} cycle={cycle}
-              busy={busy} requestExport={actions.includes('EXPORT') ? () => openDialog('EXPORT') : undefined}/>
-            <ReviewQueue key={active.case_id} items={active.candidates} onPick={(candidate) => { setPicked(candidate.candidate_id); setActionError('') }}/>
+            <Workspace key={'workspace-' + active.case_id} view={active} client={client} cycle={cycle}
+              busy={busy} requestExport={actions.includes('EXPORT') ? () => openDialog('EXPORT') : undefined} onPick={openCandidate}/>
+            <ReviewQueue key={'queue-' + active.case_id} items={active.candidates} onPick={openCandidate}/>
           </div>
           <CaseProgress view={active}/>
-          <CaseGovernance key={active.case_id} client={client} view={active} canReview={canReview} refreshKey={refresh}
+          {detail?.case_id === active.case_id && <CaseDetails key={'details-' + active.case_id} detail={detail} client={client}
+            siteName={sites.find((site) => site.site_id === detail.site_id && site.site_version === detail.site_version)?.display_name}/>}
+          <CaseGovernance key={'governance-' + active.case_id} client={client} view={active} canReview={canReview} refreshKey={refresh}
             canLegalHold={allowed(user, 'case.legal_hold.manage')} onView={acceptView}
             refresh={() => setRefresh((value) => value + 1)}/>
           {(confirmedClips.length > 0 || active.export?.status || active.lifecycle === 'CLOSED') && <section className="panel case-export" aria-labelledby="case-export-heading">
@@ -381,13 +384,10 @@ function ConnectedWorkspace({ user, client, signOut, expiresAt }: { user: Sessio
         setRefresh((value) => value + 1)
       }}/>}
     {dialog === 'help' && <Modal title="Workspace help" close={() => openDialog(undefined)}><p className="muted">Open a case to review sightings, its route and available recordings. Your JAVES-AI account controls which actions you can take.</p></Modal>}
-    {dialog && dialog in commandLabels && <Modal title={commandLabels[dialog as Command]} close={() => openDialog(undefined)}>
-      <p className="muted">Apply this action to {active?.case_id}?</p>
-      {dialog === 'EXPORT' && <p className="notice">This assembles confirmed clips in route order and finalizes the case as Saved. Candidate decisions can no longer be changed after export. Complete your review first.</p>}
-      {actionError && <p className="notice error" role="alert">{actionError}</p>}
-      <div className="dialog-actions"><button className="secondary" onClick={() => openDialog(undefined)}>Cancel</button><button className="primary" disabled={busy} onClick={() => void command(dialog as Command)}>Confirm</button></div>
-    </Modal>}
-    {pickedCandidate && <CandidateDialog candidate={pickedCandidate} client={client}
+    {active && dialog && dialog in commandLabels && <CaseCommandDialog key={active.case_id + dialog}
+      caseId={active.case_id} action={dialog as Command} busy={busy} error={actionError}
+      close={() => openDialog(undefined)} confirm={(action) => void command(action)}/>}
+    {pickedCandidate && <CandidateDialog candidate={pickedCandidate} client={client} reference={detail?.reference_preview_url}
       clip={active?.clips?.find((clip) => clip.clip_id === pickedCandidate.clip_id || clip.candidate_id === pickedCandidate.candidate_id)}
       close={() => setPicked(undefined)} submit={(decision) => void decide(decision)} canReview={canReview} busy={busy} error={actionError}/>}
   </div>

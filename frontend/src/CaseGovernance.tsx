@@ -14,6 +14,8 @@ export function CaseGovernance({ client, view, canReview, canLegalHold, onView, 
   const [holds, setHolds] = useState<LegalHold[]>([])
   const [loadErrors, setLoadErrors] = useState<string[]>([])
   const [actionError, setActionError] = useState('')
+  const [sightingStatus, setSightingStatus] = useState('')
+  const [releaseId, setReleaseId] = useState<string>()
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [cycle, setCycle] = useState(0)
@@ -63,14 +65,42 @@ export function CaseGovernance({ client, view, canReview, canLegalHold, onView, 
     finally { setBusy(false) }
   }
 
-  async function releaseHold(hold: LegalHold) {
-    const ticket = window.prompt('External release ticket ID')?.trim()
-    const reason = window.prompt('Reason for releasing this legal hold')?.trim()
+  async function releaseHold(event: FormEvent<HTMLFormElement>, hold: LegalHold) {
+    event.preventDefault()
+    const fields = new FormData(event.currentTarget)
+    const ticket = String(fields.get('release_ticket') ?? '').trim()
+    const reason = String(fields.get('release_reason') ?? '').trim()
     if (!ticket || !reason || busy) return
     setBusy(true); setActionError('')
     try {
       await client.releaseLegalHold(view.case_id, hold, ticket, reason, view.revision)
+      setReleaseId(undefined)
       setCycle((value) => value + 1); refresh()
+    } catch (failure) { setActionError(message(failure)) }
+    finally { setBusy(false) }
+  }
+
+  async function reportSighting(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const form = event.currentTarget
+    const fields = new FormData(form)
+    const location = String(fields.get('location')).trim()
+    const kind = String(fields.get('location_kind'))
+    const date = new Date(String(fields.get('observed_at')) + '+09:00')
+    setActionError(''); setSightingStatus('')
+    if (!location || !Number.isFinite(date.getTime())) {
+      setActionError('Enter a location and a valid sighting time in KST.')
+      return
+    }
+    setBusy(true)
+    try {
+      onView(await client.reportSighting(view.case_id, {
+        [kind]: location, observed_at: date.toISOString(),
+        uncertainty_s: Number(fields.get('uncertainty_s')), confidence: Number(fields.get('confidence')),
+        source: fields.get('source') === 'SECURITY_STAFF' ? 'SECURITY_STAFF' : 'WITNESS',
+      }))
+      form.reset(); setSightingStatus('Sighting recorded. It will appear on the map after recalculation.'); refresh()
     } catch (failure) { setActionError(message(failure)) }
     finally { setBusy(false) }
   }
@@ -93,6 +123,27 @@ export function CaseGovernance({ client, view, canReview, canLegalHold, onView, 
         </form>}
       </li>)}</ul>}
     </details>}
+    {(canReview || Boolean(view.manual_sightings?.length)) && <details>
+      <summary>Reported sightings ({view.manual_sightings?.length ?? 0})</summary>
+      <ul className="governance-list">{view.manual_sightings?.map((item) => <li key={item.sighting_id}>
+        <span><strong>{item.camera_id ?? item.zone_id ?? item.node_id}</strong>
+          <small>{time(item.observed_at)} KST · {label(item.source)} · Unverified</small></span>
+      </li>)}</ul>
+      {canReview && <form className="form" onSubmit={reportSighting}>
+        <div className="field-row">
+          <label>Location type<select name="location_kind"><option value="camera_id">Camera</option><option value="zone_id">Zone</option><option value="node_id">Blind node</option></select></label>
+          <label>Location ID<input name="location" required maxLength={128}/></label>
+          <label>Sighting time (KST)<input name="observed_at" type="datetime-local" step="1" required/></label>
+        </div>
+        <div className="field-row">
+          <label>Time uncertainty (seconds)<input name="uncertainty_s" type="number" min="1" max="600" defaultValue="120" required/></label>
+          <label>Reporter confidence<select name="confidence" defaultValue="0.6"><option value="0.3">Low</option><option value="0.6">Moderate</option><option value="0.9">High</option></select></label>
+          <label>Source<select name="source"><option value="WITNESS">Witness</option><option value="SECURITY_STAFF">Security staff</option></select></label>
+        </div>
+        <button className="secondary" type="submit" disabled={busy}>Record sighting</button>
+        {sightingStatus && <p role="status">{sightingStatus}</p>}
+      </form>}
+    </details>}
     {canLegalHold && <details><summary><LockKeyhole size={15}/> Legal holds ({holds.filter((item) => item.active).length} active)</summary>
       <form className="hold-form" onSubmit={setHold}>
         <input name="ticket" required maxLength={256} placeholder="External ticket ID"/>
@@ -100,7 +151,18 @@ export function CaseGovernance({ client, view, canReview, canLegalHold, onView, 
         <button className="secondary" disabled={busy}><LockKeyhole size={14}/> Set legal hold</button>
       </form>
       <ul className="governance-list">{holds.map((hold) => <li key={hold.hold_id}><span><strong>{hold.external_ticket_id}</strong><small>{hold.reason} · {hold.active ? 'Active' : 'Released'}</small></span>
-        {hold.active && <button className="secondary" disabled={busy} onClick={() => void releaseHold(hold)}><UnlockKeyhole size={14}/> Release</button>}</li>)}</ul>
+        {hold.active && (releaseId === hold.hold_id
+          ? <form className="hold-release-form" onSubmit={(event) => void releaseHold(event, hold)}>
+            <label>Release ticket ID<input name="release_ticket" maxLength={256} required disabled={busy}/></label>
+            <label>Release reason<input name="release_reason" maxLength={1000} required disabled={busy}/></label>
+            <div className="dialog-actions">
+              <button className="secondary" type="button" disabled={busy} onClick={() => setReleaseId(undefined)}>Cancel release</button>
+              <button className="primary" type="submit" disabled={busy}>Release hold</button>
+            </div>
+          </form>
+          : <button className="secondary" type="button" disabled={busy} onClick={() => {
+            setReleaseId(hold.hold_id); setActionError('')
+          }}><UnlockKeyhole size={14}/> Release</button>)}</li>)}</ul>
     </details>}
     <details><summary><History size={15}/> Case events ({events.length})</summary>
       <ol className="event-list">{events.slice().reverse().map((event, index) => <li key={String(event.event_id ?? index)}><strong>{label(String(event.event_type ?? 'event'))}</strong><span>{time(String(event.occurred_at ?? ''))} KST</span></li>)}</ol>
