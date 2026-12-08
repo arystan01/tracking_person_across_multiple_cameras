@@ -384,11 +384,29 @@ class _SafeOtelLoggingHandler(logging.Handler):
         self._logger_provider = logger_provider
 
     def emit(self, record: logging.LogRecord) -> None:
-        from opentelemetry.sdk._logs._internal import std_to_otel
+        try:
+            from opentelemetry.logs import SeverityNumber  # type: ignore[import-not-found]  # Available from 1.46.
+        except ImportError:
+            from opentelemetry._logs import SeverityNumber
+
+        severity = next(
+            (
+                value
+                for level, value in (
+                    (logging.CRITICAL, SeverityNumber.FATAL),
+                    (logging.ERROR, SeverityNumber.ERROR),
+                    (logging.WARNING, SeverityNumber.WARN),
+                    (logging.INFO, SeverityNumber.INFO),
+                    (logging.DEBUG, SeverityNumber.DEBUG),
+                )
+                if record.levelno >= level
+            ),
+            SeverityNumber.UNSPECIFIED,
+        )
 
         self._logger.emit(
             timestamp=int(record.created * 1_000_000_000),
-            severity_number=std_to_otel(record.levelno),
+            severity_number=severity,
             severity_text=record.levelname,
             body=_redact_text(record.getMessage()),
         )
