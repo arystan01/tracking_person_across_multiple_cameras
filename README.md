@@ -341,11 +341,12 @@ fails before loading the models. The failure is available in `manifest-audit.jso
 Use `JAVES_REAL_CV_DIAGNOSTICS=1` for a local diagnostic extraction on this
 manifest. A diagnostic run still fails acceptance.
 
-Verification snapshot (2026-11-27): Python 3.11/3.13, PostgreSQL, Dashboard,
-Clip media and dependency/container security jobs pass on both published
-branches. Cached real-CV fails with 32.43% false identity association against
-the unchanged <=5% gate; cold is not run on push. Green component tests do not
-mean that complete-product acceptance has passed.
+Verification on 2026-12-09 covered a browser case on each NVIDIA site with
+native PostgreSQL, real Perception, Routing and Clip. Both cases produced a
+route SVG and playable MP4. GitHub Actions passed fast Python 3.11/3.13,
+PostgreSQL, Dashboard, Clip media and dependency/container security. The
+real-CV job stops at the source-label audit. The previous 32.43% false identity
+result used the old labels. The release threshold remains <=5%.
 
 Release evidence is accepted only through `javes-nvidia-acceptance` v2. Every
 referenced dataset/site/params/model/report file is confined to the bundle

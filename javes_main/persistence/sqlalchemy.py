@@ -10,7 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from typing import Iterator
+from typing import Iterator, cast
 
 from sqlalchemy import (
     JSON,
@@ -27,7 +27,7 @@ from sqlalchemy import (
     text,
     update,
 )
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import CursorResult, Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -341,7 +341,8 @@ class SqlAlchemyRepository:
             )
         )
         with self._write_session() as session:
-            result = session.execute(statement)
+            # Single UPDATE without returned rows uses the DBAPI cursor result.
+            result = cast(CursorResult, session.execute(statement))
             if result.rowcount != 1:
                 exists = session.get(CaseRow, case.request.case_id)
                 if exists is None:
@@ -455,7 +456,7 @@ class SqlAlchemyRepository:
                         updated_at=now,
                     )
                 )
-                result = session.execute(statement)
+                result = cast(CursorResult, session.execute(statement))
                 if result.rowcount != 1:
                     continue
                 row = session.get(JobRow, job_id)
@@ -892,7 +893,7 @@ class SqlAlchemyRepository:
         claimed: list[OutboxRecord] = []
         with self._write_session() as session:
             for message_id in list(session.scalars(candidates).all()):
-                result = session.execute(
+                statement = (
                     update(OutboxRow)
                     .where(
                         OutboxRow.message_id == message_id,
@@ -906,6 +907,7 @@ class SqlAlchemyRepository:
                         updated_at=now,
                     )
                 )
+                result = cast(CursorResult, session.execute(statement))
                 if result.rowcount != 1:
                     continue
                 row = session.get(OutboxRow, message_id)
@@ -1124,7 +1126,7 @@ class SqlAlchemyRepository:
         claimed: list[RoutingTriggerRecord] = []
         with self._write_session() as session:
             for trigger_id in list(session.scalars(candidates).all()):
-                result = session.execute(
+                statement = (
                     update(RoutingTriggerRow)
                     .where(
                         RoutingTriggerRow.trigger_id == trigger_id,
@@ -1138,6 +1140,7 @@ class SqlAlchemyRepository:
                         updated_at=now,
                     )
                 )
+                result = cast(CursorResult, session.execute(statement))
                 if result.rowcount != 1:
                     continue
                 row = session.get(RoutingTriggerRow, trigger_id)
