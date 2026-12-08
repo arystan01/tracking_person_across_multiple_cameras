@@ -55,6 +55,10 @@ perception = [
   "gdown",
   "lap",
 ]
+typing = [
+  "mypy==1.17.1",
+  "types-PyYAML==6.0.12.20250915",
+]
 
 [project.scripts]
 javes-routing-demo = "javes_routing.service.demo:main"
@@ -99,3 +103,18 @@ addopts = "-ra"
 markers = [
   "real_cv: uses tracked videos and actual detector/Re-ID models",
 ]
+
+[tool.mypy]
+python_version = "3.11"
+check_untyped_defs = true
+allow_redefinition_new = true
+local_partial_types = true
+files = [
+  "javes_archive", "javes_clip", "javes_contracts", "javes_dashboard", "javes_main",
+  "javes_perception", "javes_release", "javes_retention", "javes_routing",
+  "javes_security", "javes_site_config", "javes_telemetry", "javes_workers",
+]
+
+[[tool.mypy.overrides]]
+module = ["torchreid.*"]
+ignore_missing_imports = true

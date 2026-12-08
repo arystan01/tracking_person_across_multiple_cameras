@@ -79,6 +79,7 @@ from . import (
     NvidiaReleaseReport,
     VerifiedEvidenceFile,
 )
+from .routing import ManualSighting
 
 
 PUBLIC_MODELS = {
@@ -96,6 +97,7 @@ PUBLIC_MODELS = {
         CaseDetailView,
         CaseSummary,
         CaseView,
+        ManualSighting,
         CreateCaseBody,
         CreateLegalHoldBody,
         DecisionRecordView,

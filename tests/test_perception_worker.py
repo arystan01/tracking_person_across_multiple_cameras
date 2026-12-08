@@ -1,11 +1,14 @@
+# ruff: noqa: E402
 from datetime import datetime, timedelta, timezone
+import sqlite3
 
 import pytest
 
+# Skip before importing worker modules that depend on these optional packages.
 np = pytest.importorskip("numpy")
 pytest.importorskip("cv2")
 
-from javes_contracts import ArtifactRef, PerceptionProbeJob, TargetGalleryCommand
+from javes_contracts import ArtifactRef, PerceptionProbeJob, ProbeResult, TargetGalleryCommand, Tracklet
 from javes_contracts.acceptance import check_gallery_result, check_probe_result
 from javes_main.adapters.artifacts import InMemoryArtifactStore
 from javes_perception import CameraSource, PerceptionSettings, PerceptionWorker
@@ -14,7 +17,7 @@ from javes_perception.core.extraction import (
     FilesystemExtractionCache,
     extraction_fingerprint,
 )
-from javes_perception.core.worker import trajectory_from_path
+from javes_perception.core.worker import _extend_trajectory, _merge_open_tracklets, _to_npy, trajectory_from_path
 from javes_perception.runtime.state import PerceptionStateStore
 from javes_perception.runtime.video import DecodeError, VideoWindow
 from javes_contracts import ProbeRequest, ProbeStatus
@@ -222,6 +225,86 @@ def test_trajectory_clamps_tracked_foot_point_to_visible_frame_boundary():
     ]
 
 
+def test_capped_open_trajectory_keeps_advancing_the_observed_endpoint():
+    path = [
+        (T0 + timedelta(milliseconds=index * 200), (20.0, 20.0, 80.0, 130.0))
+        for index in range(320)
+    ]
+    previous = trajectory_from_path(path[:256])
+    incoming = trajectory_from_path(path[255:])
+    updated = _extend_trajectory(previous, incoming)
+    assert updated is not None
+    assert len(updated) == 256
+    assert updated[0] == previous[0]
+    assert updated[-1] == incoming[-1]
+    timestamps = [point.timestamp for point in updated]
+    assert timestamps == sorted(set(timestamps))
+    assert _extend_trajectory(updated, incoming) == updated
+
+
+def test_open_continuation_needs_unique_pairwise_identity_evidence():
+    worker, artifacts = make_worker()
+
+    def tracklet(tracklet_id, start, embedding):
+        key = f"cases/c1/{tracklet_id}.npy"
+        artifacts.put(key, _to_npy(np.asarray(embedding, dtype=np.float32)), "application/x-npy")
+        return Tracklet(
+            id=tracklet_id, case_id="c1", probe_id="open", camera="cam_1",
+            t_in=T0 + timedelta(seconds=start), t_out=T0 + timedelta(seconds=start + 1),
+            bbox_first=(10.0, 10.0, 30.0, 80.0), bbox_last=(10.0, 10.0, 30.0, 80.0),
+            embedding_path=key, open=True, clipped_in=True, clipped_out=True,
+        )
+
+    old = tracklet("prior", 0, [1.0, 0.0])
+    wrong = tracklet("different-person", 1, [0.0, 1.0])
+    plausible = tracklet("continuation", 1, [1.0, 0.0])
+    options = {"checked_until": plausible.t_out, "max_gap_s": 0.6, "same_identity": worker._same_open_identity}
+    updated, remapping = _merge_open_tracklets([old], [wrong], **options)
+    assert remapping == {}
+    assert not next(item for item in updated if item.id == old.id).open
+    updated, remapping = _merge_open_tracklets([old], [wrong, plausible], **options)
+    assert remapping == {plausible.id: old.id}
+    assert next(item for item in updated if item.id == old.id).t_out == plausible.t_out
+
+    ambiguous = tracklet("similar-looking-person", 1, [1.0, 0.0])
+    _, remapping = _merge_open_tracklets([old], [plausible, ambiguous], **options)
+    assert remapping == {}
+
+    late = tracklet("appeared-after-archive-gap", 2, [1.0, 0.0])
+    for previous, incoming in (
+        (old.model_copy(update={"open": False, "clipped_out": False}), plausible),
+        (old, plausible.model_copy(update={"clipped_in": False})),
+        (old, late),
+    ):
+        updated, remapping = _merge_open_tracklets(
+            [previous], [incoming], **{**options, "checked_until": incoming.t_out},
+        )
+        assert remapping == {}
+        assert {item.id for item in updated} == {previous.id, incoming.id}
+
+
+def test_open_result_and_checkpoint_roll_back_together(tmp_path):
+    path = tmp_path / "open-progress.sqlite"
+    state = PerceptionStateStore(path)
+    first = ProbeResult(probe_id="open", status=ProbeStatus.DONE, processed_duration_s=1)
+    state.save_open_progress("job", T0, first)
+    with state.connection:
+        state.connection.execute(
+            "CREATE TRIGGER fail_open_result BEFORE UPDATE ON open_results "
+            "BEGIN SELECT RAISE(ABORT, 'simulated receipt failure'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="simulated receipt failure"):
+        state.save_open_progress("job", T0 + timedelta(seconds=1), first)
+    state.close()
+
+    restarted = PerceptionStateStore(path)
+    try:
+        assert restarted.checkpoint("job") == T0
+        assert restarted.open_result("job") == first
+    finally:
+        restarted.close()
+
+
 @pytest.mark.parametrize("sample_fps", [1.5, 5.0])
 def test_bytetrack_lost_buffer_uses_wall_clock_time(sample_fps):
     pytest.importorskip("ultralytics")
@@ -314,6 +397,31 @@ def test_edge_clipped_detections_stay_in_confirmed_trajectory_not_embedding():
     # One reference crop plus four non-edge track crops were embedded.  The
     # two clipped detections remain geometric evidence but are not Re-ID input.
     assert len(embedded_crops) == 5
+
+
+def test_reused_tracker_id_after_detection_gap_does_not_pool_embeddings():
+    class InterruptedArchive(FakeArchive):
+        def frames(self, window, sample_fps):
+            for index in range(41):
+                frame = np.zeros((200, 300, 3), np.uint8)
+                if index <= 3:
+                    frame[20:180, 20:80] = BLUE
+                elif index >= 35:
+                    frame[20:180, 20:80] = RED
+                yield window.t_from + timedelta(seconds=index / sample_fps), frame
+
+    worker, artifacts = make_worker(InterruptedArchive(seconds=8))
+    probe = job(add_reference(worker, artifacts), t_to=8)
+    extraction = worker.extract(worker.archive.window(
+        probe.probe.camera, probe.probe.t_from, probe.probe.t_to
+    ))
+    assert [track.source_track_id for track in extraction.tracks] == [1, 1]
+    assert [track.frames for track in extraction.tracks] == [4, 6]
+    result = worker.execute(probe, T0 + timedelta(seconds=9))
+    assert result.n_tracklets_total == 2
+    assert len(result.tracklets) == 1
+    assert result.tracklets[0].t_in == T0 + timedelta(seconds=7)
+    assert result.candidates[0].score > 0.99
 
 
 def test_retry_gives_same_ids():

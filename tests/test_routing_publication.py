@@ -175,3 +175,18 @@ def test_exhausted_routing_is_blocked_until_explicit_recovery(app, monkeypatch):
     assert app.manager.get_view("case-1").search_progress["processing_status"] == "RETRYING"
     assert app.routing_dispatcher.run_once().completed == 1
     assert app.manager.get_view("case-1").search_progress["processing_status"] != "BLOCKED"
+
+
+def test_first_routing_lease_is_processing_not_retrying(app):
+    from datetime import timedelta
+
+    app.manager.create_case(fixtures.create_body(), idempotency_key="leased-create")
+    app.scheduler.run_case_once("case-1")
+    app.manager.heartbeat("case-1")
+    now = app.clock.now()
+    claimed = app.repository.claim_routing_triggers(
+        worker_id="rehearsal", now=now, lease_expires_at=now + timedelta(seconds=30), limit=1,
+    )
+    assert claimed and claimed[0].attempt == 1
+    view = app.manager.get_view("case-1")
+    assert view.search_progress["processing_status"] == "PROCESSING"

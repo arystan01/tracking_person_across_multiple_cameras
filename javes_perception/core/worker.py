@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -104,60 +106,69 @@ def _extend_trajectory(
         return incoming
     if not incoming:
         return previous
-    result = list(previous)
-    last_timestamp = result[-1].timestamp
+    last_timestamp = previous[-1].timestamp
     new_points = [point for point in incoming if point.timestamp > last_timestamp]
-    available = max(limit - len(result), 0)
-    if not available:
-        return result
-    if len(new_points) > available:
-        indices = (
-            [len(new_points) - 1]
-            if available == 1
-            else _downsample_indices(len(new_points), available)
-        )
-        new_points = [new_points[index] for index in indices]
-    return result + new_points
+    if not new_points:
+        return previous
+    combined = previous + new_points
+    if limit == 1:
+        return combined[-1:]
+    return [combined[index] for index in _downsample_indices(len(combined), limit)]
 
 
-def _open_tracklet_distance(previous: Tracklet, current: Tracklet) -> float | None:
-    if previous.camera != current.camera:
-        return None
+def _near_open_tracklet(previous: Tracklet, current: Tracklet, max_gap_s: float) -> bool:
+    if previous.camera != current.camera or not (previous.clipped_out and current.clipped_in):
+        return False
     gap_s = (current.t_in - previous.t_out).total_seconds()
-    if gap_s < 0 or gap_s > 5.0:
-        return None
+    if gap_s < 0 or gap_s > max_gap_s:
+        return False
     px, py, pw, ph = previous.bbox_last
     cx, cy, cw, ch = current.bbox_first
     distance = float(
         np.hypot((px + pw / 2.0) - (cx + cw / 2.0), (py + ph) - (cy + ch))
     )
-    return distance if distance <= max(pw, ph, cw, ch) else None
+    return distance <= max(pw, ph, cw, ch)
 
 
 def _merge_open_tracklets(
     previous: list[Tracklet],
     current: list[Tracklet],
+    *,
+    checked_until: datetime,
+    max_gap_s: float,
+    same_identity: Callable[[Tracklet, Tracklet], bool],
 ) -> tuple[list[Tracklet], dict[str, str]]:
-    merged = {item.id: item for item in previous}
+    merged = {
+        item.id: (
+            item.model_copy(update={"open": False, "clipped_out": False})
+            if item.t_out < checked_until and (item.open or item.clipped_out)
+            else item
+        )
+        for item in previous
+    }
+    replayed_ids = {item.id for item in current} & merged.keys()
+    matches = {
+        item.id: [
+            candidate.id
+            for candidate in previous
+            if candidate.id not in replayed_ids
+            and _near_open_tracklet(candidate, item, max_gap_s)
+            and same_identity(candidate, item)
+        ]
+        for item in current
+        if item.id not in replayed_ids
+    }
+    competing_links = Counter(candidate for edges in matches.values() for candidate in edges)
     remapped: dict[str, str] = {}
-    used_previous: set[str] = set()
     for item in sorted(current, key=lambda value: (value.t_in, value.id)):
-        if item.id in merged:
-            target = merged[item.id]
-            distance = 0.0
-        else:
-            matches = [
-                (distance, candidate)
-                for candidate in previous
-                if candidate.id not in used_previous
-                if (distance := _open_tracklet_distance(candidate, item)) is not None
-            ]
-            if not matches:
+        target_id = item.id
+        if target_id not in merged:
+            candidates = matches[item.id]
+            if len(candidates) != 1 or competing_links[candidates[0]] != 1:
                 merged[item.id] = item
                 continue
-            distance, target = min(matches, key=lambda value: (value[0], value[1].id))
-        del distance
-        used_previous.add(target.id)
+            target_id = candidates[0]
+        target = merged[target_id]
         remapped[item.id] = target.id
         merged[target.id] = target.model_copy(
             update={
@@ -291,12 +302,16 @@ class PerceptionWorker:
             return previous[1].model_copy(deep=True)
 
         if command.source == "reference":
+            if command.image_ref is None:
+                raise ValueError("reference gallery requires an image")
             source_id = command.image_ref.identity()
             vector = self._embed_reference(command)
             sources = self._load_sources(command.case_id)
             if source_id not in sources:
                 sources[source_id] = vector
         elif command.source == "confirmed_tracklet":
+            if command.tracklet_id is None:
+                raise ValueError("confirmed gallery update requires a tracklet")
             source_id = f"tracklet:{command.tracklet_id}"
             data, _ = self.artifacts.get(self._embedding_key(command.case_id, command.tracklet_id))
             vector = _from_npy(data)
@@ -311,6 +326,8 @@ class PerceptionWorker:
                 if source_id not in sources:
                     sources[source_id] = vector
         else:
+            if command.image_ref is None:
+                raise ValueError("gallery rebuild requires a reference image")
             sources = {
                 command.image_ref.identity(): self._embed_reference(command),
             }
@@ -380,7 +397,7 @@ class PerceptionWorker:
         return self._gallery_sources[case_id]
 
     def _embed_reference(self, command: TargetGalleryCommand) -> np.ndarray:
-        if not command.image_ref.object_key:
+        if command.image_ref is None or not command.image_ref.object_key:
             raise ValueError("reference image needs object_key in ArtifactStore")
         data, _ = self.artifacts.get(command.image_ref.object_key)
         image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
@@ -461,7 +478,8 @@ class PerceptionWorker:
                 stream_closed=close,
             )
         try:
-            window = self.archive.window(probe.camera, start, end)
+            archive_scope = {"site_id": job.site_id} if job.site_id is not None else {}
+            window = self.archive.window(probe.camera, start, end, **archive_scope)
         except DecodeError:
             window = None
         if window is None:
@@ -480,7 +498,13 @@ class PerceptionWorker:
         if probe.t_to is None and self.state_store is not None and result.status == ProbeStatus.DONE:
             if previous_open is not None:
                 merged_tracklets, remapped = _merge_open_tracklets(
-                    previous_open.tracklets, result.tracklets
+                    previous_open.tracklets,
+                    result.tracklets,
+                    checked_until=extraction.timestamps[-1],
+                    # Each side can be clipped up to 1.5 sampled frames from
+                    # the seam. A longer gap is a new sighting for Routing.
+                    max_gap_s=min(self.settings.tracklet_gap_s, 3.0 / self.settings.sample_fps),
+                    same_identity=self._same_open_identity,
                 )
                 old_candidates = {
                     item.id or f"tracklet:{item.tracklet_id}": item
@@ -527,17 +551,31 @@ class PerceptionWorker:
                     },
                     deep=True,
                 )
-            self.state_store.save_checkpoint(job.job_id, window.t_to)
-            self.state_store.save_open_result(job.job_id, result)
+            self.state_store.save_open_progress(job.job_id, window.t_to, result)
         if close:
             self._closed[probe.probe_id] = result
         return result
 
-    def _track(self, window) -> tuple[dict[int, _Track], list[datetime]]:
+    def _same_open_identity(self, previous: Tracklet, incoming: Tracklet) -> bool:
+        if previous.embedding_path is None or incoming.embedding_path is None:
+            return False
+        try:
+            previous_embedding = _from_npy(self.artifacts.get(previous.embedding_path)[0])
+            incoming_embedding = _from_npy(self.artifacts.get(incoming.embedding_path)[0])
+        except (KeyError, OSError, RuntimeError, ValueError):
+            return False
+        if previous_embedding.ndim != 1 or previous_embedding.shape != incoming_embedding.shape:
+            return False
+        cosine = float(previous_embedding @ incoming_embedding)
+        return bool(np.isfinite(cosine) and self._score(cosine) >= 0.5)
+
+    def _track(self, window) -> tuple[list[tuple[int, _Track]], list[datetime]]:
         s = self.settings
         detector = self.detector
         detector.reset()
-        tracks: dict[int, _Track] = {}
+        active_tracks: dict[int, _Track] = {}
+        fragments: list[tuple[int, _Track]] = []
+        max_gap_s = max(s.tracklet_gap_s, 1.5 / s.sample_fps)
         timestamps: list[datetime] = []
         for ts, frame in self.archive.frames(window, s.sample_fps):
             ts = min(max(ts, window.t_from), window.t_to)
@@ -547,8 +585,11 @@ class PerceptionWorker:
             boxes = [xyxy for _, xyxy, _ in people]
             for index, (track_id, xyxy, conf) in enumerate(people):
                 box = _xywh(xyxy)
-                track = tracks.get(track_id)
-                if track is None:
+                track = active_tracks.get(track_id)
+                if track is None or (ts - track.last_ts).total_seconds() > max_gap_s:
+                    # ByteTrack can keep a source ID through a detection gap.
+                    # Score the reappearance on its own crops and leave the
+                    # decision to link the two fragments to Routing.
                     height, width = frame.shape[:2]
                     track = _Track(
                         first_ts=ts,
@@ -557,7 +598,8 @@ class PerceptionWorker:
                         bbox_last=box,
                         frame_size_px=(width, height),
                     )
-                    tracks[track_id] = track
+                    active_tracks[track_id] = track
+                    fragments.append((track_id, track))
                 track.last_ts = ts
                 track.bbox_last = box
                 track.frames += 1
@@ -580,7 +622,7 @@ class PerceptionWorker:
                 for (track, _, quality), feature in zip(batch, features):
                     track.features.append(feature)
                     track.weights.append(quality)
-        return tracks, timestamps
+        return fragments, timestamps
 
     def _content_identity(self, value: str) -> str:
         if value not in self._content_identities:
@@ -620,6 +662,7 @@ class PerceptionWorker:
             "min_track_frames": s.min_track_frames,
             "reid_model": s.reid_model,
             "track_lost_buffer_s": s.track_lost_buffer_s,
+            "tracklet_gap_s": s.tracklet_gap_s,
         }
         return extraction_fingerprint(
             video_sha256=video_identity,
@@ -648,7 +691,7 @@ class PerceptionWorker:
         self.extraction_cache_misses += 1
         tracks, timestamps = self._track(window)
         extracted: list[ExtractedTrack] = []
-        for source_track_id, track in sorted(tracks.items()):
+        for source_track_id, track in sorted(tracks, key=lambda fragment: fragment[0]):
             embedding = (
                 self._track_embedding(track) if track.features else None
             )

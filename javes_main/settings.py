@@ -178,8 +178,8 @@ class MainSettings(BaseModel):
                 "routing token": settings.routing_token,
                 "site config token": settings.site_config_token,
             }
-            for label, value in required_secrets.items():
-                raw = value.get_secret_value() if value is not None else ""
+            for label, secret in required_secrets.items():
+                raw = secret.get_secret_value() if secret is not None else ""
                 if len(raw) < 32 or any(marker in raw.lower() for marker in forbidden):
                     raise ValueError(
                         f"{label} must be a non-development value of at least 32 characters"

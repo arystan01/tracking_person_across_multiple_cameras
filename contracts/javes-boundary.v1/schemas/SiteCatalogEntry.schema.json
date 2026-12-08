@@ -1,5 +1,26 @@
 {
   "$defs": {
+    "CaseWindow": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "format": "date-time",
+          "title": "End",
+          "type": "string"
+        },
+        "start": {
+          "format": "date-time",
+          "title": "Start",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "title": "CaseWindow",
+      "type": "object"
+    },
     "SiteCatalogCamera": {
       "additionalProperties": false,
       "properties": {
@@ -69,6 +90,17 @@
     "display_name": {
       "title": "Display Name",
       "type": "string"
+    },
+    "recording_window": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CaseWindow"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "site_id": {
       "title": "Site Id",

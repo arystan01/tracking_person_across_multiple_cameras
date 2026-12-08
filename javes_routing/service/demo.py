@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from javes_contracts import Anchors, CaseInfo, MapDef, MapFloor
+from javes_contracts import Anchors, CaseInfo, MapDef, MapFloor, ProbeResult
 from ..core.params import RoutingParams
 from ..core.render import render_route_maps
 from ..core.sim.generator import generate_ring_graph
@@ -144,7 +144,7 @@ def run_demo(
     )
     state = init_state(case, graph, params)
     now = last_known_time + timedelta(seconds=75)
-    probe_results = []
+    probe_results: list[ProbeResult] = []
     anchors = Anchors()
     svg_files: list[str] = []
     if output:
@@ -154,7 +154,7 @@ def run_demo(
     for round_index in range(1, max_rounds + 1):
         if scenario == "operator" and probe_results:
             ids = sorted(tracklet.id for result in probe_results for tracklet in result.tracklets)
-            anchors = Anchors(reject_tracklet_ids=ids[:1]) if ids else Anchors()
+            anchors = Anchors(reject=ids[:1]) if ids else Anchors()
         result = step(state, probe_results, graph, anchors, params, now)
         last_result = result
         if output:
@@ -196,7 +196,7 @@ def run_demo(
         for hypothesis in state.hypotheses
         for visit in hypothesis.visits
     )
-    window_minutes = max((case.window_end - case.window_start).total_seconds() / 60.0, 0.0)
+    window_minutes = max((final_time + timedelta(minutes=2) - started).total_seconds() / 60.0, 0.0)
     return DemoSummary(
         scenario=scenario,
         rounds=state.round_number,

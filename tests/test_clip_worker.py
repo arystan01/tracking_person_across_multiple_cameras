@@ -129,16 +129,17 @@ def test_state_rules_replay_case_isolation_and_release(worker):
     assert worker.manifest(released)[0].retention_class == 'ephemeral'
     assert worker.store.path(released.artifact_ref.object_key).exists()  # Retention owns deletion.
     worker.store.path(released.artifact_ref.object_key).unlink()
-    with pytest.raises(ArtifactMissingError):
-        worker.change_state(
-            cmd.model_copy(
-                update={
-                    'command_id': 'restore-missing',
-                    'clip_id': released.clip_id,
-                    'action': 'HOLD',
-                }
+    for action in ('HOLD', 'CONFIRM'):
+        with pytest.raises(ArtifactMissingError):
+            worker.change_state(
+                cmd.model_copy(
+                    update={
+                        'command_id': f'restore-missing-{action}',
+                        'clip_id': released.clip_id,
+                        'action': action,
+                    }
+                )
             )
-        )
     assert _failure_code(ArtifactMissingError('missing')) == 'ARTIFACT_MISSING'
 
 
@@ -299,6 +300,7 @@ def test_runner_callback_replay_renewed_token_and_payload_conflict(worker):
     client.fail_callback_once = True
     assert runner.run_once() == 1
     assert client.failures[0]['retryable']
+    assert client.failures[0]['error_code'] == 'CALLBACK_FAILED'
     assert runner.run_once() == 1
     assert client.results[0].result == client.results[1].result
     assert client.results[0].artifacts == client.results[1].artifacts
@@ -342,12 +344,22 @@ def test_export_normalizes_mixed_resolutions(worker, source, tmp_path):
 def test_purge_removes_case_metadata_but_leaves_anonymous_tombstone(worker):
     record = worker.cut(command())
     purge = ClipPurgeCommand(command_id='purge-1', case_id='case-1', occurred_at=BASE)
-    result = worker.purge(purge)
-    assert result.purged
+    lease = task(command()).model_copy(update={
+        'operation': 'CLIP_PURGE', 'payload': purge.model_dump(mode='json'),
+    })
+    client = Client(lease)
+    runner = ClipTaskRunner(worker, client)
+    assert runner.run_once() == 1
+    assert runner.run_once() == 1
+    assert not client.failures
+    result, duplicate = client.results
+    assert result.result == duplicate.result == worker.purge(purge).model_dump(mode='json')
+    assert not result.artifacts
     assert worker.store.get_clip(record.clip_id) is None
-    assert worker.purge(purge) == result
     row = worker.store.db.execute('SELECT case_hash FROM purge_tombstones').fetchone()
     assert row is not None and 'case-1' not in row[0]
+    receipts = worker.store.db.execute('SELECT * FROM receipts').fetchall()
+    assert len(receipts) == 1 and 'case-1' not in str(receipts[0])
 
 
 def test_runner_cancellation_stops_media_without_callback(worker):

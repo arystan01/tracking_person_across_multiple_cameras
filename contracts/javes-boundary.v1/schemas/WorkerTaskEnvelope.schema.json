@@ -57,7 +57,8 @@
         "CLIP_EXPORT",
         "CLIP_PURGE",
         "RETENTION_REGISTER",
-        "RETENTION_DELETE"
+        "RETENTION_DELETE",
+        "RETENTION_HOLD"
       ],
       "title": "Operation",
       "type": "string"

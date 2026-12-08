@@ -150,6 +150,37 @@ def _graph(*, calibrated: bool = True) -> SiteGraph:
     )
 
 
+@pytest.mark.parametrize("calibrated,use_st", [(False, True), (True, False), (True, True)])
+def test_calibrated_later_sighting_survives_probe_candidate_limit(calibrated, use_st):
+    tracks = []
+    candidates = []
+    for track_id, start, score in (
+        ("early", 0, 0.99),
+        ("early-competitor", 1, 0.98),
+        ("later", 30, 0.96),
+        ("later-competitor", 31, 0.95),
+    ):
+        t_in = T0 + timedelta(seconds=start)
+        t_out = t_in + timedelta(seconds=4)
+        tracks.append(Tracklet(
+            id=track_id, probe_id="minute", camera="A", t_in=t_in, t_out=t_out,
+            bbox_first=(4, 4, 8, 10), bbox_last=(4, 4, 8, 10),
+            trajectory=[TrajectoryPoint(timestamp=t_in, x_px=8, y_px=14)],
+        ))
+        candidates.append(Candidate(tracklet_id=track_id, score=score))
+
+    graph = _graph(calibrated=calibrated)
+    params = RoutingParams(cands_per_probe=1, use_st=use_st)
+    now = T0 + timedelta(minutes=1)
+    visits = merge_tracklets_to_visits(tracks, candidates, graph, params, now)
+    assert [item.tracklet_ids for item in visits] == (
+        [["early"], ["later"]] if calibrated and use_st else [["early"]]
+    )
+    assert visits == merge_tracklets_to_visits(
+        list(reversed(tracks)), list(reversed(candidates)), graph, params, now
+    )
+
+
 def _visit_with_trajectory() -> Visit:
     return Visit(
         visit_id="vA",
@@ -612,7 +643,13 @@ def test_reachable_area_uses_branch_priors_and_done_empty_evidence() -> None:
         },
         deep=True,
     )
-    for unverified_state in (partial_state, unavailable_state):
+    mistimed_states = [
+        state.model_copy(update={
+            "probed_windows": [state.probed_windows[0].model_copy(update={"t_to": end})],
+        })
+        for end in (T0 + timedelta(seconds=4), T0 + timedelta(seconds=20), None)
+    ]
+    for unverified_state in (partial_state, unavailable_state, *mistimed_states):
         _, unverified_nodes = reachable_area(
             hypothesis,
             graph,
@@ -1049,13 +1086,13 @@ def test_svg_has_stable_observed_inferred_alternative_and_reachable_layers() -> 
         "best-route",
         "observed-path",
         "inferred-path",
-        "alternative-path",
         "reachable-area",
         "legend",
     ):
         assert f'data-role="{role}"' in first_svg
     assert "Possible area after last sighting" in first_svg
     assert "possible area as of 2026-11-06 04:00:12 UTC" in first_svg
+    assert 'data-role="alternative-path"' not in first_svg
     assert 'data-role="estimate"' not in first_svg
     visible_text = " ".join(
         text.strip()

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import cv2
 import httpx
+import numpy as np
 
 from javes_contracts import (
     VideoAvailability,
@@ -69,14 +71,16 @@ class HttpVideoArchive:
         raise DecodeError("CCTV Archive source_ref is not decodable")
 
     def window(
-        self, camera_id: str, t_from: datetime, t_to: datetime
+        self, camera_id: str, t_from: datetime, t_to: datetime, *, site_id: str | None = None,
     ) -> VideoWindow | None:
-        request_id = "archive_" + hashlib.sha256(
-            f"{camera_id}\x1f{t_from.isoformat()}\x1f{t_to.isoformat()}".encode()
-        ).hexdigest()[:24]
+        window_key = f"{camera_id}\x1f{t_from.isoformat()}\x1f{t_to.isoformat()}"
+        if site_id is not None:
+            window_key = f"{site_id}\x1f{window_key}"
+        request_id = "archive_" + hashlib.sha256(window_key.encode()).hexdigest()[:24]
         request = VideoSegmentRequest(
             request_id=request_id,
             camera_id=camera_id,
+            site_id=site_id,
             t_from=t_from,
             t_to=t_to,
         )
@@ -112,7 +116,7 @@ class HttpVideoArchive:
             source_offset_s=result.source_offset_s,
         )
 
-    def frames(self, window: VideoWindow, sample_fps: float):
+    def frames(self, window: VideoWindow, sample_fps: float) -> Iterator[tuple[datetime, np.ndarray]]:
         if window.source_uri is None:
             raise DecodeError("CCTV Archive window has no source URI")
         capture = cv2.VideoCapture(window.source_uri)

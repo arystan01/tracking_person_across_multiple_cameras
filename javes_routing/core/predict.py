@@ -18,14 +18,14 @@ from javes_contracts import (
 from .params import RoutingParams
 from .expand import _camera_paths, _softmax
 from .frontier import frontier_horizon
-from .positioning import last_ground_point, movement_ranges, reachable_area
+from .positioning import hypothesis_rank, last_ground_point, movement_ranges, reachable_area
 from .update import _scale_edge
 
 
 def _best(hypotheses: list[Hypothesis]) -> Hypothesis | None:
     eligible = [item for item in hypotheses if not item.requires_confirmation]
     pool = eligible or hypotheses
-    return min(pool, key=lambda item: (-item.score, item.id)) if pool else None
+    return min(pool, key=hypothesis_rank) if pool else None
 
 
 def compute_estimate(
@@ -72,7 +72,7 @@ def compute_estimate(
         for node, value in sorted(probabilities.items(), key=lambda item: (-item[1], item[0]))
     ] if total else []
     best = _best(pool)
-    last = best.visits[-1] if best and best.visits else None
+    last = next((visit for visit in reversed(best.visits) if visit.source != "MANUAL"), None) if best else None
     speed_range, distance_range = movement_ranges(best, graph, params)
     show_final_search_area = bool(
         state

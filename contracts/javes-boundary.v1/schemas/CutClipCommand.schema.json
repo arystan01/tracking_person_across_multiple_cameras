@@ -100,6 +100,18 @@
       "title": "Padding Before S",
       "type": "number"
     },
+    "site_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Site Id"
+    },
     "source_ref": {
       "$ref": "#/$defs/ArtifactRef"
     },

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import math
 import os
 from pathlib import Path
 
@@ -12,12 +13,20 @@ from javes_contracts import (
     CameraCalibration,
     CameraDef,
     Estimate,
+    Hypothesis,
     MapDef,
     MapFloor,
     MapPosition,
+    ProbeResult,
+    ProbeStatus,
     ReachableNode,
     ReachableSegment,
+    ProjectedTrajectoryPoint,
     SiteGraph,
+    StepResult,
+    Tracklet,
+    TrajectoryPoint,
+    Visit,
 )
 
 from tests.support.real_cv_eval import (
@@ -25,9 +34,12 @@ from tests.support.real_cv_eval import (
     EvaluationManifest,
     OracleCheckpoint,
     ScenarioEvaluation,
+    _observed_visits,
+    _route_checkpoint_errors,
     aggregate_evaluation,
     evaluate_reachability,
     load_evaluation_manifest,
+    route_identity_checks,
     run_real_cv_evaluation,
     system_payload,
     write_evaluation_report,
@@ -180,6 +192,19 @@ def test_aggregate_acceptance_thresholds_are_automatic():
     assert summary.passed
     assert summary.hidden_point_containment == pytest.approx(0.9)
     assert summary.top2_branch_recall == 1.0
+    assert summary.identity_verification_coverage == 1.0
+
+    unverified = results[0].model_copy(update={"unverified_associations": 1})
+    incomplete = aggregate_evaluation([unverified, *results[1:]])
+    assert incomplete.identity_verification_coverage == pytest.approx(119 / 120)
+    assert not incomplete.passed
+    findings = {"holdout": ["conflicting label"]}
+    invalid_manifest = aggregate_evaluation(
+        results, manifest_findings=findings, manifest_valid=False
+    )
+    assert invalid_manifest.passed_scenarios == 12
+    assert invalid_manifest.manifest_findings == findings
+    assert not invalid_manifest.passed
 
     failed = results[0].model_copy(
         update={"positional_errors_m": [2.0], "passed": False}
@@ -197,6 +222,89 @@ def test_aggregate_acceptance_thresholds_are_automatic():
         deep=True,
     )
     assert not aggregate_evaluation([invalid_geometry, *results[1:]]).passed
+
+
+def test_position_quality_uses_observed_points_at_the_annotated_time():
+    scenario = EvaluationManifest.model_validate(_manifest()).scenarios[0]
+    graph = SiteGraph(
+        cameras={"Cam001": CameraDef(
+            id="Cam001", floor="1F", calibration=CameraCalibration(
+                frame_size_px=(1920, 1080),
+                homography=((1, 0, 0), (0, 1, 0), (0, 0, 1)), floor_id="1F",
+            ),
+        )},
+        edges=[],
+        map=MapDef(floors=[MapFloor(id="1F", size_px=(1920, 1080), m_per_px=0.1)]),
+    )
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    annotated_time = base + timedelta(seconds=1)
+    exact = ProjectedTrajectoryPoint(timestamp=annotated_time, x=20, y=70, floor_id="1F")
+    anchor = Visit(
+        id="anchor", camera="Cam001", t_in=annotated_time, t_out=annotated_time,
+        score=0.5, source="LAST_KNOWN", projected_trajectory=[exact],
+    )
+    hypothesis = Hypothesis(id="best", visits=[anchor], current_node="Cam001", status="ALIVE")
+    result = StepResult.model_construct(best="best", hypotheses=[hypothesis])
+    assert _route_checkpoint_errors(
+        _observed_visits(result), scenario, graph, base, sample_fps=5
+    ) == [math.inf]
+
+    observed = anchor.model_copy(update={
+        "source": "PERCEPTION", "tracklet_ids": ["track"],
+        "projected_trajectory": [
+            exact.model_copy(update={"x": 35}),
+            exact.model_copy(update={"timestamp": annotated_time + timedelta(milliseconds=150)}),
+        ],
+    })
+    hypothesis.visits.append(observed)
+    assert _route_checkpoint_errors(
+        _observed_visits(result), scenario, graph, base, sample_fps=5
+    ) == [1.5]
+
+
+def test_identity_checks_distinguish_people_at_the_same_camera_and_time():
+    scenario = EvaluationManifest.model_validate(_manifest()).scenarios[0]
+    target = scenario.oracle.checkpoints[0].model_copy(update={"bbox_xyxy": (12, 30, 28, 70)})
+    distractor = target.model_copy(update={"bbox_xyxy": (30, 30, 46, 70), "foot_point_px": (38, 70)})
+    oracle = scenario.oracle.model_copy(update={
+        "checkpoints": [target],
+        "negative_checkpoints": [distractor],
+    })
+    graph = SiteGraph(cameras={"Cam001": CameraDef(
+        id="Cam001", floor="1F", calibration=CameraCalibration(
+            frame_size_px=(960, 540),
+            homography=((1, 0, 0), (0, 1, 0), (0, 0, 1)), floor_id="1F",
+        ),
+    )}, edges=[])
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    timestamp = base + timedelta(seconds=1)
+    tracks = [
+        Tracklet(
+            id=tracklet_id,
+            camera="Cam001",
+            t_in=timestamp,
+            t_out=timestamp,
+            bbox_first=(x - 4, 15, x + 4, 35),
+            bbox_last=(x - 4, 15, x + 4, 35),
+            trajectory=[TrajectoryPoint(timestamp=timestamp, x_px=x, y_px=35)],
+        )
+        for tracklet_id, x in [("target", 10), ("distractor", 19), ("unlabelled", 35)]
+    ]
+    visits = [Visit(
+        id="selected", camera="Cam001", t_in=timestamp, t_out=timestamp, score=0.9,
+        tracklet_ids=["target", "distractor", "unlabelled", "missing"],
+    )]
+    probes = [ProbeResult(probe_id="probe", status=ProbeStatus.DONE, tracklets=tracks)]
+    assert route_identity_checks(visits, probes, oracle, graph, base, sample_fps=5) == {
+        "target": "CONFIRMED",
+        "distractor": "WRONG_PERSON",
+        "unlabelled": "UNVERIFIED",
+        "missing": "UNVERIFIED",
+    }
+    contradictory_oracle = oracle.model_copy(update={"negative_checkpoints": [target]})
+    assert route_identity_checks(
+        visits, probes, contradictory_oracle, graph, base, sample_fps=5
+    )["target"] == "UNVERIFIED"
 
 
 def test_reachability_oracle_rejects_blocked_and_early_geometry() -> None:
@@ -282,6 +390,33 @@ def test_reachability_oracle_rejects_blocked_and_early_geometry() -> None:
     assert len(blocked_metric.geometry_errors) == 1
     assert "crosses a blocked area" in blocked_metric.geometry_errors[0]
 
+    missing_outside = evaluate_reachability(early, graph, [], [], expects_outside=True)
+    assert missing_outside.geometry_errors == ["expected OUTSIDE mass is absent at the last checkpoint"]
+    outside = early.model_copy(update={
+        "reachable_nodes": [ReachableNode(node_id="OUTSIDE", probability=1.0)],
+    })
+    assert evaluate_reachability(outside, graph, [], [], expects_outside=True).geometry_errors == []
+
+    first_forecast = early.model_copy(update={
+        "reachable_segments": [
+            early.reachable_segments[0].model_copy(update={"points": [(10, 10), (20, 10)]})
+        ],
+    })
+    later_forecast = early.model_copy(update={"reachable_horizon_s": 10.0})
+    earlier_positive = checkpoint.model_copy(update={"foot_point_px": (70, 10)})
+    earlier_negative = checkpoint.model_copy(update={"foot_point_px": (50, 10)})
+    later_positive = checkpoint.model_copy(update={"time_s": 10.0})
+    positives = [earlier_positive, later_positive]
+    unaligned = evaluate_reachability(later_forecast, graph, positives, [earlier_negative])
+    assert (unaligned.contained, unaligned.negative_rejected) == (2, 0)
+    aligned = evaluate_reachability(
+        later_forecast, graph, positives, [earlier_negative],
+        checkpoint_estimates={1.0: first_forecast, 10.0: later_forecast}, max_speed_mps=1.0,
+    )
+    assert (aligned.contained, aligned.total) == (1, 2)
+    assert (aligned.negative_rejected, aligned.negative_total) == (1, 1)
+    assert aligned.early_arrival_errors == []
+
 
 def test_evaluation_summary_is_machine_readable_and_counts_failures(tmp_path):
     passing = ScenarioEvaluation(
@@ -328,6 +463,8 @@ def test_evaluation_summary_is_machine_readable_and_counts_failures(tmp_path):
 
 @pytest.mark.real_cv
 def test_nvidia_12cam_real_cv_evaluation() -> None:
+    import yaml
+    from javes_routing.core.params import RoutingParams
     from tests.support.real_cv_e2e import require_real_cv
 
     require_real_cv()
@@ -342,8 +479,17 @@ def test_nvidia_12cam_real_cv_evaluation() -> None:
             repository_root / "artifacts/real-cv-eval" / run_id,
         )
     ).resolve()
+    params_path = os.environ.get("JAVES_REAL_CV_ROUTING_PARAMS")
+    params = (
+        RoutingParams.model_validate(yaml.safe_load(Path(params_path).read_text(encoding="utf-8")))
+        if params_path else None
+    )
     summary = run_real_cv_evaluation(
-        repository_root, manifest, output
+        repository_root,
+        manifest,
+        output,
+        routing_params=params,
+        diagnose_invalid_manifest=os.environ.get("JAVES_REAL_CV_DIAGNOSTICS") == "1",
     )
     assert summary.passed, (
         f"real-CV evaluation failed; inspect {output / 'index.html'}"

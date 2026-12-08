@@ -1,0 +1,8 @@
+version: nvidia-eval-reacquisition-review-v1
+K: 12
+B: 5
+max_retries: 0
+historical_shell_s: 60.0
+max_gap_s: 30.0
+max_walk_snap_m: 3.0
+review_same_camera_reacquisition: true

@@ -21,7 +21,7 @@ GREY = (170, 170, 170)
 def pick_target(worker, window, at_s: float):
     tracks, _ = worker._track(window)
     at = T0 + timedelta(seconds=at_s)
-    alive = [t for t in tracks.values() if t.features and t.first_ts <= at <= t.last_ts and t.best_crop is not None]
+    alive = [t for _, t in tracks if t.features and t.first_ts <= at <= t.last_ts and t.best_crop is not None]
     if not alive:
         raise SystemExit("no person on the query camera at that time")
     target = max(alive, key=lambda t: t.best_quality)
@@ -31,7 +31,7 @@ def pick_target(worker, window, at_s: float):
 def scored_tracks(worker, window, gallery: np.ndarray):
     tracks, _ = worker._track(window)
     out = []
-    for track in tracks.values():
+    for _, track in tracks:
         if track.frames < worker.settings.min_track_frames or not track.features:
             continue
         cosine = float(np.max(gallery @ worker._track_embedding(track)))
@@ -83,7 +83,12 @@ def main(argv: list[str] | None = None) -> None:
     cameras = {v.stem: CameraSource(path=str(v), start=T0) for v in videos}
     worker = PerceptionWorker(PerceptionSettings(cameras=cameras, sample_fps=args.fps), artifacts=None)
     end = T0 + timedelta(seconds=args.seconds)
-    windows = {c: worker.archive.window(c, T0, end) for c in cameras}
+    windows = {}
+    for camera in cameras:
+        window = worker.archive.window(camera, T0, end)
+        if window is None:
+            raise ValueError(f"no matching recording for {camera}")
+        windows[camera] = window
 
     print("picking the target on", args.query_camera)
     reference, embedding = pick_target(worker, windows[args.query_camera], args.query_time)
@@ -96,7 +101,7 @@ def main(argv: list[str] | None = None) -> None:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     raw = out.with_suffix(".raw.mp4")
-    writer = cv2.VideoWriter(str(raw), cv2.VideoWriter_fourcc(*"mp4v"), args.fps, (TILE_W * 2, TILE_H * 2 + 120))
+    writer = cv2.VideoWriter(str(raw), cv2.VideoWriter.fourcc(*"mp4v"), args.fps, (TILE_W * 2, TILE_H * 2 + 120))
     ref = cv2.resize(reference, (int(110 * reference.shape[1] / reference.shape[0]), 110))
     streams = [worker.archive.frames(windows[c], args.fps) for c in cameras]
     names = [c.replace("Warehouse_Synthetic_", "") for c in cameras]

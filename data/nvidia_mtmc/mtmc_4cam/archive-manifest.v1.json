@@ -1,0 +1,93 @@
+{
+  "manifest_version": "nvidia-archive-manifest.v1",
+  "dataset": "NVIDIA-MTMC-4cam",
+  "version": "mtmc-4cam-v1",
+  "timeline_origin": "2026-01-01T00:00:00Z",
+  "source_clock": "UTC_CORRECTED",
+  "cameras": {
+    "Cam001": {
+      "relative_path": "videos/Warehouse_Synthetic_Cam001.mp4",
+      "sha256": "04dbc3e0b3b5fe1d445f9d7619cb4d5507d326728acb2c573600ac348acd1bb8",
+      "size_bytes": 17075311,
+      "container": "mp4",
+      "codec": "h264",
+      "resolution_px": [
+        1920,
+        1080
+      ],
+      "fps": 30.0,
+      "frame_count": 1802,
+      "duration_s": 60.066667,
+      "timeline_offset_s": 0.0,
+      "coverage": [
+        {
+          "start_offset_s": 0.0,
+          "end_offset_s": 60.066667
+        }
+      ]
+    },
+    "Cam002": {
+      "relative_path": "videos/Warehouse_Synthetic_Cam002.mp4",
+      "sha256": "f577a91f830221b3e15d8ad36c19c97a7d4929b2ad013a3eddd13c2ec83dddc4",
+      "size_bytes": 17672753,
+      "container": "mp4",
+      "codec": "h264",
+      "resolution_px": [
+        1920,
+        1080
+      ],
+      "fps": 30.0,
+      "frame_count": 1802,
+      "duration_s": 60.066667,
+      "timeline_offset_s": 0.0,
+      "coverage": [
+        {
+          "start_offset_s": 0.0,
+          "end_offset_s": 60.066667
+        }
+      ]
+    },
+    "Cam003": {
+      "relative_path": "videos/Warehouse_Synthetic_Cam003.mp4",
+      "sha256": "c7717809303477d5ebc00ed92a512eb547c315d70bb820d2f7ecfbb629212e97",
+      "size_bytes": 17905640,
+      "container": "mp4",
+      "codec": "h264",
+      "resolution_px": [
+        1920,
+        1080
+      ],
+      "fps": 30.0,
+      "frame_count": 1802,
+      "duration_s": 60.066667,
+      "timeline_offset_s": 0.0,
+      "coverage": [
+        {
+          "start_offset_s": 0.0,
+          "end_offset_s": 60.066667
+        }
+      ]
+    },
+    "Cam004": {
+      "relative_path": "videos/Warehouse_Synthetic_Cam004.mp4",
+      "sha256": "2b3978d23ffb2fed58a1ca0c3a4683154459db12bb5c81649108c9870efb9094",
+      "size_bytes": 17358596,
+      "container": "mp4",
+      "codec": "h264",
+      "resolution_px": [
+        1920,
+        1080
+      ],
+      "fps": 30.0,
+      "frame_count": 1802,
+      "duration_s": 60.066667,
+      "timeline_offset_s": 0.0,
+      "coverage": [
+        {
+          "start_offset_s": 0.0,
+          "end_offset_s": 60.066667
+        }
+      ]
+    }
+  }
+}

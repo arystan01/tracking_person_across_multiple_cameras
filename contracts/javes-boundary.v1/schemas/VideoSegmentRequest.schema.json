@@ -15,6 +15,18 @@
       "title": "Request Id",
       "type": "string"
     },
+    "site_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Site Id"
+    },
     "t_from": {
       "format": "date-time",
       "title": "T From",

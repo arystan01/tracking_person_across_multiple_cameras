@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import argparse
 import os
-import time
-
 from javes_telemetry import configure_telemetry, shutdown_telemetry
+from javes_workers.polling import run_worker_loop
 
 
 def main() -> None:
@@ -27,7 +26,10 @@ def main() -> None:
     args = parser.parse_args()
     if not args.token:
         parser.error("--token or JAVES_PERCEPTION_WORKER_TOKEN is required")
-    configure_telemetry("javes-perception-worker")
+    if args.poll_seconds < 0:
+        parser.error("--poll-seconds must not be negative")
+    if bool(args.archive_url) != bool(args.archive_token):
+        parser.error("--archive-url and --archive-token must be provided together")
 
     from javes_main.adapters.artifacts import FileArtifactStore
     from javes_workers import HttpWorkerClient
@@ -36,14 +38,16 @@ def main() -> None:
     from .config_loader import load_settings
     from .runner import PerceptionTaskRunner
     from .state import PerceptionStateStore
+    from ..core.models import pick_device
     from ..core.worker import PerceptionWorker
 
+    settings = load_settings(args.config, device_override=os.environ.get("JAVES_PERCEPTION_DEVICE"))
+    if settings.device == "cuda" and pick_device("auto") != "cuda":
+        parser.error("Perception is configured for CUDA, but PyTorch cannot access a CUDA device")
+    configure_telemetry("javes-perception-worker")
     state = PerceptionStateStore(args.state_db)
     artifacts = FileArtifactStore(args.artifact_root)
-    settings = load_settings(args.config)
     archive = None
-    if bool(args.archive_url) != bool(args.archive_token):
-        parser.error("--archive-url and --archive-token must be provided together")
     if args.archive_url:
         archive = HttpVideoArchive(
             args.archive_url,
@@ -55,11 +59,12 @@ def main() -> None:
     client = HttpWorkerClient(args.main_url, "perception", args.token, args.worker_id)
     runner = PerceptionTaskRunner(worker, client, state)
     try:
-        while True:
-            runner.run_once()
-            if args.once:
-                break
-            time.sleep(args.poll_seconds)
+        run_worker_loop(
+            runner.run_once,
+            poll_seconds=args.poll_seconds,
+            once=args.once,
+            wait_after_work=True,
+        )
     finally:
         state.close()
         shutdown_telemetry()

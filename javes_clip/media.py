@@ -130,8 +130,8 @@ class FFmpegMedia:
         width, height, fps = first['width'], first['height'], first['fps']
         width, height = width // 2 * 2, height // 2 * 2
         # Normalize separately to avoid opening all source files at once.
-        with tempfile.TemporaryDirectory(dir=output.parent) as folder:
-            folder = Path(folder)
+        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+            folder = Path(directory)
             for i, source in enumerate(sources):
                 self._run(['ffmpeg', '-v', 'error', '-nostdin', '-n', '-i', str(source), '-map', '0:v:0', '-an',
                            '-vf', f'scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps:.8f}',

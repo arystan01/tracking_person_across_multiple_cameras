@@ -38,6 +38,19 @@ REAL_CV_MIN_CROP_HEIGHT = 28
 REAL_CV_EMBED_EVERY = 3
 
 
+@pytest.fixture(scope="module")
+def shared_minute_recording(tmp_path_factory):
+    if os.environ.get("JAVES_REAL_CV_SHARE_MINUTE_EXTRACTION") != "1":
+        return None
+    if os.environ.get("JAVES_REAL_CV_REFRESH") == "1":
+        return None
+    from javes_perception.core.extraction import FilesystemExtractionCache
+
+    recording_root = tmp_path_factory.mktemp("minute-recordings")
+    recording_start = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
+    return recording_root, recording_start, FilesystemExtractionCache(recording_root / "extractions")
+
+
 @dataclass(frozen=True)
 class FullMinuteTarget:
     slug: str
@@ -104,17 +117,17 @@ RED_DRESS_TARGET = FullMinuteTarget(
 
 YELLOW_TOP_TARGET = FullMinuteTarget(
     slug="yellow-top-woman",
-    output_directory="full-minute-yellow-top-cam001-cam002",
+    output_directory="full-minute-yellow-striped",
     case_id="real-cv-yellow-top-e2e",
     target_id="nvidia-yellow-top-woman",
-    label="woman in a yellow top and black trousers",
-    cameras=("Cam001", "Cam002"),
-    evidence_cameras=("Cam001",),
-    reference_time_s=30.0,
-    reference_xyxy=(805, 755, 890, 1010),
-    min_route_span_s=18.0,
+    label="woman in a striped yellow blouse and black trousers",
+    cameras=("Cam002", "Cam001"),
+    evidence_cameras=("Cam002",),
+    reference_time_s=42.0,
+    reference_xyxy=(764, 83, 813, 218),
+    min_route_span_s=40.0,
     visible_at_interval_end=False,
-    expected_last_source_cameras=("Cam001",),
+    expected_last_source_cameras=("Cam002",),
 )
 
 
@@ -506,25 +519,19 @@ def _verification_jpeg(
         BURGUNDY_TARGET,
         BLUE_SHIRT_TARGET,
         RED_DRESS_TARGET,
-        pytest.param(
-            YELLOW_TOP_TARGET,
-            marks=pytest.mark.skip(
-                reason=(
-                    "quarantined: the current yellow-top oracle/result is "
-                    "known to be invalid and is not acceptance evidence"
-                )
-            ),
-        ),
+        YELLOW_TOP_TARGET,
     ],
     ids=lambda item: item.slug,
 )
 def test_real_cv_http_pipeline_renders_nvidia_route(
     target: FullMinuteTarget,
+    shared_minute_recording,
 ) -> None:
     _require_real_cv()
 
     from fastapi import Body, FastAPI, Header, HTTPException
     from javes_contracts import (
+        Anchors,
         ArtifactRef,
         CaseCommandBody,
         CaseWindow,
@@ -568,7 +575,12 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
         run_root, repository_root, target.cameras
     )
     artifact_store = FileArtifactStore(run_root / "artifact-store")
-    base = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
+    if shared_minute_recording is None:
+        archive_clips = run_root / "archive-clips"
+        base = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=2)
+        extraction_cache = None
+    else:
+        archive_clips, base, extraction_cache = shared_minute_recording
 
     videos = {
         "Cam001": repository_root
@@ -581,6 +593,10 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
         / "data/nvidia_mtmc/mtmc_4cam/videos/Warehouse_Synthetic_Cam004.mp4",
     }
     assert all(path.is_file() for path in videos.values())
+    annotations = _manual_annotations(repository_root, target.slug)
+    for camera_id, expected_sha256 in annotations.get("video_sha256", {}).items():
+        with videos[camera_id].open("rb") as video:
+            assert hashlib.file_digest(video, "sha256").hexdigest() == expected_sha256
     assert (repository_root / "models/yolo26n.pt").is_file()
     assert (repository_root / "models/osnet_ain_x1_0_msmt17.pt").is_file()
     archive_clip_cache: dict[str, Path] = {}
@@ -613,13 +629,14 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
         ).hexdigest()[:20]
         clip_path = archive_clip_cache.get(clip_key)
         if clip_path is None:
-            clip_path = run_root / "archive-clips" / f"{clip_key}.mp4"
-            _clip_video_window(
-                videos[body.camera_id],
-                clip_path,
-                start_s=start_s,
-                duration_s=duration_s,
-            )
+            clip_path = archive_clips / f"{clip_key}.mp4"
+            if not clip_path.exists():
+                _clip_video_window(
+                    videos[body.camera_id],
+                    clip_path,
+                    start_s=start_s,
+                    duration_s=duration_s,
+                )
             archive_clip_cache[clip_key] = clip_path
         return VideoSegmentResult(
             request_id=body.request_id,
@@ -630,7 +647,9 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
             covered_from=body.t_from,
             covered_to=body.t_to,
             coverage_ratio=1.0,
-            source_ref=ArtifactRef(uri=clip_path.resolve().as_uri()),
+            source_ref=ArtifactRef(
+                uri=clip_path.resolve().as_uri(), archive_id=f"nvidia-minute-{clip_key}"
+            ),
         )
 
     site_registry = FilesystemSiteConfigRegistry(site_root)
@@ -786,6 +805,7 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
             artifact_store,
             archive=archive,
             state_store=perception_state,
+            extraction_cache=extraction_cache,
         )
         worker_client = HttpWorkerClient(
             "http://main",
@@ -795,7 +815,7 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
             client=main_http,
         )
         runner = PerceptionTaskRunner(
-            perception_worker, worker_client, perception_state
+            perception_worker, worker_client, perception_state, now=clock.now
         )
         try:
             assert runner.run_once(limit=1, lease_seconds=600) == 1
@@ -814,9 +834,18 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
                 job.payload.probe.t_to == base + timedelta(seconds=60)
                 for job in pending_jobs
             )
+            before_probe_results = repository.get(case_id).routing_state
+            assert before_probe_results is not None
 
             assert runner.run_once(limit=4, lease_seconds=600) == 2
             probe_jobs = repository.list_jobs(case_id)
+            if any(job.state != "DONE" for job in probe_jobs):
+                (run_root / "probe-results.json").write_text(
+                    json.dumps([
+                        record.result.model_dump(mode="json", by_alias=True)
+                        for record in repository.list_probe_results(case_id)
+                    ], indent=2), encoding="utf-8",
+                )
             assert all(job.state == "DONE" for job in probe_jobs), [
                 (job.job_id, job.state, job.attempt, job.last_error)
                 for job in probe_jobs
@@ -852,6 +881,26 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
         probe_records = repository.list_probe_results(case_id)
         assert probe_records
         real_results = [record.result for record in probe_records]
+        assert len(real_results) == 2
+        replay_graph = site_client.get_graph("nvidia-mtmc-4cam", "real-cv-e2e-v1")
+        replay_params = site_client.get_params(before_probe_results.params_version)
+        route_replays = []
+        for ordered in (real_results, list(reversed(real_results))):
+            partial = routing.advance(
+                before_probe_results, [ordered[0]], replay_graph, Anchors(), replay_params,
+                clock.now(), {},
+            ).step_result.state
+            assert [item.probe_id for item in partial.deferred_finite_results] == [ordered[0].probe_id]
+            route_replays.append(routing.advance(
+                partial, [ordered[1]], replay_graph, Anchors(), replay_params,
+                clock.now(), {},
+            ))
+        first_replay, second_replay = route_replays
+        assert first_replay.step_result == second_replay.step_result
+        assert first_replay.rendered_route == second_replay.rendered_route
+        delivery_order_svg_sha256 = hashlib.sha256(
+            first_replay.rendered_route.maps[0].svg.encode()
+        ).hexdigest()
         assert all(result.status == "DONE" for result in real_results)
         assert all(result.coverage_ratio == 1.0 for result in real_results)
         assert all(
@@ -879,6 +928,17 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
         )
         assert dashboard.status_code == 200, dashboard.text
         view = dashboard.json()
+        (run_root / "case-view.json").write_text(json.dumps(view, indent=2), encoding="utf-8")
+        result_payloads = [result.model_dump(mode="json", by_alias=True) for result in real_results]
+        (run_root / "probe-results.json").write_text(json.dumps(result_payloads, indent=2), encoding="utf-8")
+        assert view["rendered_route_maps"]
+        route_map = view["rendered_route_maps"][0]
+        route_response = main_http.get(
+            route_map["url"], headers={"authorization": f"Bearer {access_token}"},
+        )
+        assert route_response.status_code == 200
+        route_svg = route_response.content
+        (run_root / "route.svg").write_bytes(route_svg)
         assert view["lifecycle"] == "CLOSED"
         assert view["mode"] == "PAST_SUMMARY"
         assert view["best_hypothesis"] is not None
@@ -1034,7 +1094,6 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
             for segment in observed_point_segments
         )
 
-        annotations = _manual_annotations(repository_root, target.slug)
         homographies = _nvidia_pixel_to_map_homographies(repository_root)
         manual_checkpoints = _project_manual_points(
             annotations["checkpoints"], homographies
@@ -1047,7 +1106,6 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
             observed_points,
             base,
             m_per_px,
-            inferred_transitions=gap_transitions,
         )
         assert median(checkpoint_errors_m) <= 0.75
         assert max(checkpoint_errors_m) <= 1.5
@@ -1092,7 +1150,6 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
         )
         allowed_projection_error_px = 0.01
         assert projection_error_px <= allowed_projection_error_px
-        assert view["rendered_route_maps"]
         presentation = view["route_presentation"]
         assert presentation["position_state"] == "LAST_SEEN"
         assert set(target.expected_last_source_cameras).issubset(
@@ -1104,13 +1161,6 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
         )
         assert presentation["search_area_as_of"] is None
         assert view["estimate"]["zones_operator_display"] == "TECHNICAL_ONLY"
-        route_map = view["rendered_route_maps"][0]
-        route_response = main_http.get(
-            route_map["url"],
-            headers={"authorization": f"Bearer {access_token}"},
-        )
-        assert route_response.status_code == 200
-        route_svg = route_response.content
         assert b'data-role="floor-plan"' in route_svg
         assert b'data-role="best-route"' in route_svg
         assert b'data-role="observed-path"' in route_svg
@@ -1192,9 +1242,6 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
         ) is bool(rendered_inferred_paths)
         assert "Possible area after last sighting" not in visible_text
 
-        result_payloads = [
-            result.model_dump(mode="json", by_alias=True) for result in real_results
-        ]
         report = {
             "case_id": case_id,
             "lifecycle": view["lifecycle"],
@@ -1204,6 +1251,9 @@ def test_real_cv_http_pipeline_renders_nvidia_route(
             "max_real_reid_score": max(candidate_scores),
             "tracklet_count": sum(len(item.tracklets) for item in real_results),
             "candidate_count": len(candidate_scores),
+            "extraction_cache_hits": perception_worker.extraction_cache_hits,
+            "extraction_cache_misses": perception_worker.extraction_cache_misses,
+            "delivery_order_svg_sha256": delivery_order_svg_sha256,
             "route_revision": view["route_revision"],
             "route_api_url": route_map["url"],
             "map_source": "data/nvidia_mtmc/mtmc_4cam/map.png",

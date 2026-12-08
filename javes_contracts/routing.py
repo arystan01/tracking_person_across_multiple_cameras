@@ -568,6 +568,7 @@ class Visit(ContractModel):
     t_in: datetime
     t_out: datetime
     tracklet_ids: list[str] = Field(default_factory=list)
+    source_probe_ids: list[str] = Field(default_factory=list)
     entry_edges: list[str] = Field(default_factory=list)
     exit_edges: list[str] = Field(default_factory=list)
     score: float = Field(validation_alias=AliasChoices("score", "appearance_score"), serialization_alias="appearance_score")
@@ -579,6 +580,7 @@ class Visit(ContractModel):
     flags: list[str] = Field(default_factory=list)
     projected_trajectory: list[ProjectedTrajectoryPoint] = Field(default_factory=list)
     trajectory_approximate: bool = True
+    competing_candidates: int = Field(default=0, ge=0)
 
     @field_validator("t_in", "t_out", mode="after")
     @classmethod
@@ -590,6 +592,7 @@ class Visit(ContractModel):
         if self.t_out < self.t_in:
             raise ValueError("visit t_out must not be before t_in")
         self.tracklet_ids = sorted(set(self.tracklet_ids))
+        self.source_probe_ids = sorted(set(self.source_probe_ids))
         self.entry_edges = sorted(set(self.entry_edges))
         self.exit_edges = sorted(set(self.exit_edges))
         flags = set(self.flags)
@@ -732,6 +735,7 @@ class RouteLayer(str, Enum):
     SEARCH_AREA = "SEARCH_AREA"
     LAST_POSITION = "LAST_POSITION"
     CAMERAS = "CAMERAS"
+    MANUAL_SIGHTINGS = "MANUAL_SIGHTINGS"
 
 
 class RoutePresentation(ContractModel):
@@ -777,6 +781,38 @@ class StopReason(str, Enum):
     OPERATOR_CLOSED = "OPERATOR_CLOSED"
 
 
+class ManualSighting(ContractModel):
+    sighting_id: str = Field(min_length=1, max_length=128)
+    camera_id: str | None = Field(default=None, min_length=1, max_length=128)
+    zone_id: str | None = Field(default=None, min_length=1, max_length=128)
+    node_id: str | None = Field(default=None, min_length=1, max_length=128)
+    observed_at: datetime
+    uncertainty_s: float | None = Field(default=None, gt=0.0, le=600.0)
+    confidence: float = Field(gt=0.0, le=1.0)
+    source: Literal["WITNESS", "SECURITY_STAFF"]
+
+    @field_validator("observed_at", mode="after")
+    @classmethod
+    def _aware_observation(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("manual sighting time must be timezone-aware")
+        return value.astimezone(timezone.utc)
+
+    @model_validator(mode="after")
+    def _single_location(self) -> ManualSighting:
+        if sum(item is not None for item in (self.camera_id, self.zone_id, self.node_id)) != 1:
+            raise ValueError("manual sighting requires exactly one camera, zone, or node")
+        return self
+
+    def location_nodes(self, graph: SiteGraph) -> tuple[str, ...]:
+        if self.camera_id is not None:
+            return (self.camera_id,) if self.camera_id in graph.cameras else ()
+        if self.node_id is not None:
+            known = {node.id for node in graph.blind_nodes}
+            return (self.node_id,) if self.node_id in known else ()
+        return tuple(sorted(camera.id for camera in graph.cameras.values() if camera.zone == self.zone_id))
+
+
 class Anchors(ContractModel):
     last_known_camera: str | None = Field(default=None, validation_alias=AliasChoices("last_known_camera", "camera_id"))
     last_known_zone: str | None = Field(default=None, validation_alias=AliasChoices("last_known_zone", "zone_id"))
@@ -789,6 +825,7 @@ class Anchors(ContractModel):
     operator_closed: bool = False
     review_only: bool = False
     replay_evidence_only: bool = False
+    manual_sightings: list[ManualSighting] = Field(default_factory=list, max_length=32)
 
     @model_validator(mode="before")
     @classmethod
@@ -949,12 +986,14 @@ class SearchState(ContractModel):
     window_start: datetime | None = None
     window_end: datetime | None = None
     hypotheses: list[Hypothesis] = Field(default_factory=list)
+    manual_sightings: list[ManualSighting] = Field(default_factory=list, max_length=32)
     rejected_tracklet_ids: list[str] = Field(default_factory=list)
     confirmed_tracklet_ids: list[str] = Field(default_factory=list)
     processed_result_ids: list[str] = Field(default_factory=list)
     processed_duration_s_by_probe: dict[str, float] = Field(default_factory=dict)
     probed_windows: list[ProbedWindow] = Field(default_factory=list)
     pending_probes: list[ProbeRequest] = Field(default_factory=list)
+    deferred_finite_results: list[ProbeResult] = Field(default_factory=list)
     pending_review_visits: list[Visit] = Field(default_factory=list)
     unobserved_windows: list[dict[str, Any]] = Field(default_factory=list)
     search_frontier: SearchFrontier | None = None
@@ -983,6 +1022,7 @@ class StepResult(ContractModel):
     hypotheses: list[Hypothesis]
     best: Hypothesis | str | None = None
     ambiguities: list[Ambiguity] = Field(default_factory=list)
+    needs_review: list[str] = Field(default_factory=list)
     rejected: list[RejectedCandidate] = Field(default_factory=list)
     estimate: Estimate | None = None
     mode: SearchMode

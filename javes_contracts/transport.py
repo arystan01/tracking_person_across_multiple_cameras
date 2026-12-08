@@ -36,6 +36,7 @@ WorkerOperation = Literal[
     "CLIP_PURGE",
     "RETENTION_REGISTER",
     "RETENTION_DELETE",
+    "RETENTION_HOLD",
 ]
 
 

@@ -6,7 +6,9 @@ from collections import Counter
 import math
 from typing import Any
 
-from javes_main.domain import CaseLifecycle, JobState, OutboxState
+from javes_main.domain import (
+    CaseLifecycle, JobRecord, JobState, OutboxRecord, OutboxState, RoutingTriggerRecord,
+)
 from javes_main.ports import CaseRepository, Clock
 
 
@@ -84,22 +86,24 @@ class MetricsService:
         retries = sum(max(item.attempt - 1, 0) for item in jobs)
         outbox_retries = sum(max(item.attempt - 1, 0) for item in outbox)
         routing_retries = sum(max(item.attempt - 1, 0) for item in routing_triggers)
-        unobserved = sum(
-            len(case.latest_route.step_result.estimate.unobserved_windows)
-            if case.latest_route is not None
-            else 0
-            for case in cases
-        )
+        unobserved = 0
+        for case in cases:
+            if case.latest_route is not None:
+                estimate = case.latest_route.step_result.estimate
+                if estimate is not None:
+                    unobserved += len(estimate.unobserved_windows)
         duplicate_results = sum(
             1
             for case in cases
             for event in self.repository.list_events(case.request.case_id)
             if event.event_type == "WORKER_RESULT_DUPLICATE"
         )
+        tasks: list[JobRecord | OutboxRecord | RoutingTriggerRecord] = [
+            *jobs, *outbox, *routing_triggers,
+        ]
         expired_leases = sum(
-            1
-            for item in [*jobs, *outbox, *routing_triggers]
-            if item.lease_expires_at is not None and item.lease_expires_at <= now
+            item.lease_expires_at is not None and item.lease_expires_at <= now
+            for item in tasks
         )
         deletion_failures = sum(
             1
@@ -107,7 +111,7 @@ class MetricsService:
             if item.state == OutboxState.FAILED
             and item.topic in {"RETENTION_COMMAND", "RETENTION_REGISTER"}
         )
-        archive_availability = Counter()
+        archive_availability: Counter[str] = Counter()
         for case in cases:
             for event in self.repository.list_events(case.request.case_id):
                 if event.event_type == "ARCHIVE_SEGMENT_RESULT":

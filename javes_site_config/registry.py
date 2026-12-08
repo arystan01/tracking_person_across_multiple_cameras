@@ -12,10 +12,14 @@ from javes_contracts import (
 )
 from javes_routing.service.config_loader import load_routing_params
 from javes_routing.service.site_loader import load_site
+from javes_routing.core.params import RoutingParams
 
 
 def model_checksum(value: object) -> str:
-    if hasattr(value, "model_dump"):
+    if isinstance(value, RoutingParams) and not value.review_same_camera_reacquisition:
+        # Disabled experimental behavior preserves the prior immutable params pin.
+        value = value.model_dump(mode="json", by_alias=True, exclude={"review_same_camera_reacquisition"})
+    elif hasattr(value, "model_dump"):
         value = value.model_dump(mode="json", by_alias=True)  # type: ignore[union-attr]
     data = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(data).hexdigest()

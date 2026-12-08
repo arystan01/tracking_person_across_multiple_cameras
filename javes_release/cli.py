@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--verify-git-commit",
         action="store_true",
-        help="require evidence.git_commit to equal the evaluated checkout HEAD",
+        help="require a clean checkout with HEAD equal to evidence.git_commit",
     )
     parser.add_argument(
         "--checkout-root",
@@ -100,20 +100,31 @@ def run(
     else:
         evidence = NvidiaReleaseEvidence.model_validate(raw)
         checkout_commit = None
+        checkout_tree_clean = None
         if verify_git_commit:
+            cwd = checkout_root or Path.cwd()
             result = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
-                cwd=(checkout_root or Path.cwd()),
+                cwd=cwd,
                 check=False,
                 capture_output=True,
                 text=True,
             )
             checkout_commit = result.stdout.strip() if result.returncode == 0 else ""
+            if checkout_commit == evidence.git_commit:
+                status = subprocess.run(
+                    ["git", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"],
+                    cwd=cwd,
+                    check=False,
+                    capture_output=True,
+                )
+                checkout_tree_clean = status.returncode == 0 and not status.stdout
         verification = verify_evidence_bundle(
             evidence,
             bundle_root,
             evidence_manifest_path=evidence_path,
             checkout_commit=checkout_commit,
+            checkout_tree_clean=checkout_tree_clean,
         )
         report = evaluate_nvidia_release(evidence, policy, verification)
     output.mkdir(parents=True, exist_ok=True)

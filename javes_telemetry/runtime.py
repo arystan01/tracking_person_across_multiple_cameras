@@ -7,8 +7,13 @@ import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Iterator, Mapping
 from urllib.parse import urlsplit, urlunsplit
+
+if TYPE_CHECKING:
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.trace import TracerProvider
 
 _SAFE_ATTRIBUTE_KEYS = frozenset(
     {
@@ -190,7 +195,9 @@ class TelemetryRuntime:
         self.error: str | None = None
         self._instrumented_apps: set[int] = set()
         self._shutdown = False
-        self.tracer_provider = self.meter_provider = self.logger_provider = None
+        self.tracer_provider: TracerProvider | None = None
+        self.meter_provider: MeterProvider | None = None
+        self.logger_provider: LoggerProvider | None = None
         if not settings.enabled:
             return
         try:
@@ -236,6 +243,7 @@ class TelemetryRuntime:
             attributes["service.instance.id"] = self.settings.instance_id
         resource = Resource.create(attributes)
         timeout_ms = int(self.settings.export_timeout_s * 1000)
+        span_processor: BatchSpanProcessor | SimpleSpanProcessor
         if span_exporter is None:
             span_exporter = OTLPSpanExporter(
                 endpoint=_signal_endpoint(self.settings.endpoint or "", "traces"),
@@ -268,6 +276,7 @@ class TelemetryRuntime:
         metrics.set_meter_provider(self.meter_provider)
 
         self.logger_provider = LoggerProvider(resource=resource)
+        log_processor: BatchLogRecordProcessor | SimpleLogRecordProcessor
         if log_exporter is None:
             log_exporter = OTLPLogExporter(
                 endpoint=_signal_endpoint(self.settings.endpoint or "", "logs"),
@@ -384,11 +393,29 @@ class _SafeOtelLoggingHandler(logging.Handler):
         self._logger_provider = logger_provider
 
     def emit(self, record: logging.LogRecord) -> None:
-        from opentelemetry.sdk._logs._internal import std_to_otel
+        try:
+            from opentelemetry.logs import SeverityNumber  # type: ignore[import-not-found]  # Available from 1.46.
+        except ImportError:
+            from opentelemetry._logs import SeverityNumber
+
+        severity = next(
+            (
+                value
+                for level, value in (
+                    (logging.CRITICAL, SeverityNumber.FATAL),
+                    (logging.ERROR, SeverityNumber.ERROR),
+                    (logging.WARNING, SeverityNumber.WARN),
+                    (logging.INFO, SeverityNumber.INFO),
+                    (logging.DEBUG, SeverityNumber.DEBUG),
+                )
+                if record.levelno >= level
+            ),
+            SeverityNumber.UNSPECIFIED,
+        )
 
         self._logger.emit(
             timestamp=int(record.created * 1_000_000_000),
-            severity_number=std_to_otel(record.levelno),
+            severity_number=severity,
             severity_text=record.levelname,
             body=_redact_text(record.getMessage()),
         )

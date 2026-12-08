@@ -13,13 +13,15 @@ import hashlib
 import json
 import os
 import stat
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from javes_contracts.release import (
     AcceptancePolicy,
     ComponentDisposition,
+    DeletionTimingEvidence,
     EvidenceBundleVerification,
     EvidenceRef,
     EvidenceStatus,
@@ -28,6 +30,7 @@ from javes_contracts.release import (
     NvidiaReleaseEvidence,
     NvidiaReleaseReport,
     VerifiedEvidenceFile,
+    SHA256_PATTERN,
 )
 
 REQUIRED_BLOCKS = tuple("ABCDEFGH")
@@ -35,6 +38,7 @@ REQUIRED_SUITES = (
     "fast-python-3.11",
     "fast-python-3.13",
     "cached-real-cv",
+    "cold-real-cv-evaluation",
     "cold-api-first-real-cv",
     "clean-wheel-entrypoints",
 )
@@ -87,6 +91,88 @@ _JSON_SCHEMA_FIELDS = {
     "javes-routing-params-bundle.v1": {"format", "version"},
     "javes-nvidia-site-bootstrap.v1": {"format"},
 }
+_DELETION_TIMING_SCHEMA = "javes-deletion-timing.v1"
+_CV_EVALUATION_SCHEMA = "javes-real-cv-evaluation.v1"
+
+
+class _CvScenario(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    scenario_id: str = Field(min_length=1)
+    split: Literal["development", "holdout"]
+    evidence_sha256: str = Field(pattern=SHA256_PATTERN)
+    passed: bool
+
+
+class _CvEvaluation(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    schema_version: Literal["javes-real-cv-evaluation.v1"]
+    position_method_version: Literal["observed-nearest-frame-v1"]
+    identity_method_version: Literal["image-checkpoint-v2"]
+    reachability_method_version: Literal["per-checkpoint-time-v2"]
+    profile_fingerprint: str | None = Field(default=None, pattern=SHA256_PATTERN)
+    manifest_valid: bool
+    scenarios: list[_CvScenario] = Field(min_length=1)
+    active_scenarios: int = Field(ge=1)
+    passed_scenarios: int = Field(ge=0)
+    quarantined_scenarios: int = Field(ge=0)
+    extraction_cache_hits: int = Field(ge=0)
+    extraction_cache_misses: int = Field(ge=0)
+    identity_verification_coverage: float = Field(ge=0, le=1)
+    false_identity_rate: float = Field(ge=0, le=1)
+    median_position_error_m: float | None
+    p95_position_error_m: float | None
+    hidden_point_containment: float = Field(ge=0, le=1)
+    top2_branch_recall: float = Field(ge=0, le=1)
+    passed: bool
+
+
+def cv_business_result(document: dict) -> dict:
+    """Keep the decision and evidence digests while removing runtime/cache counters."""
+    data = {
+        key: value for key, value in document.items()
+        if key not in {"extraction_cache_hits", "extraction_cache_misses", "duration_s"}
+    }
+    data["scenarios"] = [
+        {
+            key: value for key, value in scenario.items()
+            if key not in {"cache_hit", "cache_hits", "cache_misses", "duration_s"}
+        }
+        for scenario in document["scenarios"]
+    ]
+    return data
+
+
+def _cv_evaluation_failure(report: _CvEvaluation, evidence: NvidiaReleaseEvidence) -> str | None:
+    if report.profile_fingerprint != evidence.profile_fingerprint:
+        return "CV_PROFILE_MISMATCH"
+    if (
+        len({item.scenario_id for item in report.scenarios}) != report.active_scenarios
+        or len(report.scenarios) != report.active_scenarios
+        or sum(item.passed for item in report.scenarios) != report.passed_scenarios
+    ):
+        return "CV_SCENARIO_COUNTS_MISMATCH"
+    splits = Counter(item.split for item in report.scenarios)
+    if report.active_scenarios == 12 and splits != {"development": 8, "holdout": 4}:
+        return "CV_EVALUATION_SPLIT_MISMATCH"
+    if (
+        not report.passed
+        or not report.manifest_valid
+        or report.identity_verification_coverage != 1
+        or report.passed_scenarios != report.active_scenarios
+    ):
+        return "CV_EVALUATION_FAILED"
+    measured = report.model_dump()
+    declared = evidence.quality.model_dump()
+    for field in (
+        "active_scenarios", "passed_scenarios", "quarantined_scenarios",
+        "false_identity_rate", "median_position_error_m", "p95_position_error_m",
+        "hidden_point_containment", "top2_branch_recall",
+    ):
+        if measured[field] != declared[field]:
+            return "CV_MEASUREMENTS_MISMATCH"
+    return None
 
 
 def evidence_references(
@@ -123,6 +209,7 @@ def verify_evidence_bundle(
     *,
     evidence_manifest_path: str | Path | None = None,
     checkout_commit: str | None = None,
+    checkout_tree_clean: bool | None = None,
 ) -> EvidenceBundleVerification:
     root = Path(bundle_root).resolve(strict=True)
     if not root.is_dir():
@@ -133,11 +220,24 @@ def verify_evidence_bundle(
         else None
     )
     verified: list[VerifiedEvidenceFile] = []
+    cv_suites = {
+        suite.evidence.path: name
+        for name, suite in evidence.suites.items()
+        if name in {"cached-real-cv", "cold-real-cv-evaluation"}
+    }
+    cv_results: dict[str, dict] = {}
+    deletion_reference = next(
+        (check.evidence for check in evidence.workflow if check.name == "retention-delete"),
+        None,
+    )
     for evidence_class, reference in evidence_references(evidence):
         failure: str | None = None
         computed_hash: str | None = None
         computed_size: int | None = None
         schema_valid: bool | None = None
+        deletion_sample_count: int | None = None
+        deletion_max_s: float | None = None
+        cv_suite = cv_suites.get(reference.path)
         candidate = root.joinpath(*PurePosixPath(reference.path).parts)
         current = root
         for part in PurePosixPath(reference.path).parts:
@@ -169,16 +269,61 @@ def verify_evidence_bundle(
         if resolved is not None and failure is None:
             digest = hashlib.sha256()
             size = 0
+            input_bytes = bytearray() if reference == deletion_reference or cv_suite else None
             with resolved.open("rb") as stream:
                 while chunk := stream.read(1024 * 1024):
                     digest.update(chunk)
                     size += len(chunk)
+                    if input_bytes is not None and size <= 16 * 1024 * 1024:
+                        input_bytes.extend(chunk)
             computed_hash = digest.hexdigest()
             computed_size = size
             if size != reference.size_bytes:
                 failure = "SIZE_MISMATCH"
             elif computed_hash != reference.sha256:
                 failure = "SHA256_MISMATCH"
+            elif cv_suite is not None and input_bytes is not None:
+                schema_valid = False
+                if reference.schema_id != _CV_EVALUATION_SCHEMA:
+                    failure = "CV_EVALUATION_REPORT_REQUIRED"
+                elif size > 16 * 1024 * 1024:
+                    failure = "JSON_SCHEMA_INPUT_TOO_LARGE"
+                else:
+                    try:
+                        document = json.loads(input_bytes)
+                        report = _CvEvaluation.model_validate(document)
+                    except (ValidationError, UnicodeError, json.JSONDecodeError):
+                        failure = "SCHEMA_VALIDATION_FAILED"
+                    else:
+                        schema_valid = True
+                        failure = _cv_evaluation_failure(report, evidence)
+                        if failure is None:
+                            if cv_suite == "cached-real-cv" and (
+                                not report.extraction_cache_hits or report.extraction_cache_misses
+                            ):
+                                failure = "CV_WARM_RUN_USED_EXTRACTION"
+                            elif cv_suite == "cold-real-cv-evaluation" and not report.extraction_cache_misses:
+                                failure = "CV_COLD_RUN_WITHOUT_EXTRACTION"
+                            else:
+                                cv_results[cv_suite] = cv_business_result(document)
+            elif input_bytes is not None:
+                schema_valid = False
+                if reference.schema_id != _DELETION_TIMING_SCHEMA:
+                    failure = "DELETION_TIMING_REQUIRED"
+                elif size > 16 * 1024 * 1024:
+                    failure = "JSON_SCHEMA_INPUT_TOO_LARGE"
+                else:
+                    try:
+                        timing = DeletionTimingEvidence.model_validate_json(bytes(input_bytes))
+                    except ValidationError:
+                        failure = "SCHEMA_VALIDATION_FAILED"
+                    else:
+                        schema_valid = True
+                        deletion_sample_count = len(timing.samples)
+                        deletion_max_s = max(
+                            (sample.bytes_absent_at - sample.accepted_at).total_seconds()
+                            for sample in timing.samples
+                        )
             elif reference.media_type == "application/json":
                 schema_valid, schema_failure = _json_schema_valid(resolved, reference)
                 failure = schema_failure
@@ -194,18 +339,28 @@ def verify_evidence_bundle(
                 schema_valid=schema_valid,
                 passed=failure is None,
                 failure_code=failure,
+                deletion_sample_count=deletion_sample_count,
+                deletion_max_s=deletion_max_s,
             )
         )
-    git_verified = (
-        None if checkout_commit is None else checkout_commit == evidence.git_commit
-    )
+    if len(cv_results) == 2 and cv_results["cached-real-cv"] != cv_results["cold-real-cv-evaluation"]:
+        for item in verified:
+            if item.path in cv_suites:
+                item.passed = False
+                item.failure_code = "CV_COLD_WARM_RESULTS_DIFFER"
+    git_failure = None
+    git_verified = None
+    if checkout_commit is not None:
+        if checkout_commit != evidence.git_commit:
+            git_failure = "GIT_COMMIT_MISMATCH"
+        elif checkout_tree_clean is False:
+            git_failure = "GIT_CHECKOUT_DIRTY"
+        git_verified = git_failure is None
     return EvidenceBundleVerification(
         manifest_sha256=_manifest_sha256(evidence),
         files=verified,
         git_commit_verified=git_verified,
-        git_commit_failure_code=(
-            "GIT_COMMIT_MISMATCH" if git_verified is False else None
-        ),
+        git_commit_failure_code=git_failure,
     )
 
 
@@ -259,15 +414,15 @@ def evaluate_nvidia_release(
                     else (verification.git_commit_failure_code or "verification failed")
                 ),
             )
-        for item in verification.files:
+        for verified_file in verification.files:
             add(
-                f"evidence.file.{item.name}",
+                f"evidence.file.{verified_file.name}",
                 "evidence",
-                item.passed,
+                verified_file.passed,
                 (
                     "verified"
-                    if item.passed
-                    else (item.failure_code or "verification failed")
+                    if verified_file.passed
+                    else (verified_file.failure_code or "verification failed")
                 ),
             )
 
@@ -300,8 +455,8 @@ def evaluate_nvidia_release(
     )
 
     for block in REQUIRED_BLOCKS:
-        item = evidence.blocks.get(block)
-        passed = item is not None and item.status in {
+        block_evidence = evidence.blocks.get(block)
+        passed = block_evidence is not None and block_evidence.status in {
             EvidenceStatus.PASS,
             EvidenceStatus.OUT_OF_SCOPE,
         }
@@ -309,16 +464,16 @@ def evaluate_nvidia_release(
             f"block.{block.lower()}",
             "blocks",
             passed,
-            "missing block evidence" if item is None else item.status.value,
+            "missing block evidence" if block_evidence is None else block_evidence.status.value,
         )
 
     for suite in REQUIRED_SUITES:
-        item = evidence.suites.get(suite)
+        suite_evidence = evidence.suites.get(suite)
         add(
             f"suite.{suite}",
             "suites",
-            bool(item and item.passed),
-            "missing suite evidence" if item is None else f"passed={item.passed}",
+            bool(suite_evidence and suite_evidence.passed),
+            "missing suite evidence" if suite_evidence is None else f"passed={suite_evidence.passed}",
         )
 
     quality = evidence.quality
@@ -403,10 +558,33 @@ def evaluate_nvidia_release(
         add(f"operations.{name}", "operations", passed, f"passed={passed}")
 
     workflow = {item.name: item for item in evidence.workflow}
+    deletion_check = workflow.get("retention-delete")
+    deletion_file = next(
+        (
+            item for item in verification.files
+            if deletion_check is not None and item.path == deletion_check.evidence.path and item.passed
+        ),
+        None,
+    ) if verification else None
+    deletion_max = deletion_file.deletion_max_s if deletion_file else None
+    deletion_limit = min(60.0, policy.max_deletion_sla_p95_s)
+    add(
+        "operations.deletion-sla-max",
+        "operations",
+        bool(
+            deletion_file and deletion_file.deletion_sample_count and deletion_max is not None
+            and operations.deletion_sla_p95_s <= deletion_max <= deletion_limit
+        ),
+        (
+            "missing verified deletion timing samples"
+            if deletion_file is None or deletion_max is None or deletion_file.deletion_sample_count is None
+            else f"p95={operations.deletion_sla_p95_s:.6f}s, max={deletion_max:.6f}s, limit={deletion_limit:.6f}s, samples={deletion_file.deletion_sample_count}"
+        ),
+    )
     for name in REQUIRED_WORKFLOW:
-        item = workflow.get(name)
-        passed = bool(item and item.status == EvidenceStatus.PASS)
-        if item and item.status == EvidenceStatus.WAIVED:
+        workflow_check = workflow.get(name)
+        passed = bool(workflow_check and workflow_check.status == EvidenceStatus.PASS)
+        if workflow_check and workflow_check.status == EvidenceStatus.WAIVED:
             passed = (
                 name == "clip-export"
                 and evidence.scope.clip_worker == ComponentDisposition.UNAVAILABLE
@@ -416,7 +594,7 @@ def evaluate_nvidia_release(
             f"workflow.{name}",
             "workflow",
             passed,
-            "missing workflow evidence" if item is None else item.status.value,
+            "missing workflow evidence" if workflow_check is None else workflow_check.status.value,
         )
 
     media_types = {item.media_type for item in evidence.inspectable_artifacts}

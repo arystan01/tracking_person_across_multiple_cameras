@@ -1,9 +1,7 @@
 import pytest
-import yaml
 from pathlib import Path
 from javes_routing.core.site import parse_site
 from javes_routing.service.site_loader import load_site
-from javes_contracts import SiteGraph
 from tests.support.nvidia_12cam_site import (
     CAMERAS as NVIDIA_CAMERAS,
     calibration_checksums,

@@ -1,8 +1,6 @@
-import pytest
 import math
 from javes_routing.core.timemodel import (
     time_likelihood, dwell_likelihood, edge_sigma,
-    lognormal_pdf, lognormal_peak,
     edge_time_likelihood, blind_dwell_likelihood, outside_dwell_likelihood,
 )
 from javes_contracts import EdgeDef, BlindNodeDef, OutsideDef

@@ -1,4 +1,4 @@
-"""Immutable metadata contract for the checked-in NVIDIA 12-camera archive."""
+"""Immutable metadata contract for the checked-in NVIDIA archives."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ class ArchiveCamera(ArchiveModel):
 
 class NvidiaArchiveManifest(ArchiveModel):
     manifest_version: Literal["nvidia-archive-manifest.v1"]
-    dataset: Literal["NVIDIA-MTMC-12cam"]
+    dataset: Literal["NVIDIA-MTMC-12cam", "NVIDIA-MTMC-4cam"]
     version: str
     timeline_origin: datetime
     source_clock: Literal["UTC_CORRECTED"] = "UTC_CORRECTED"
@@ -85,13 +85,14 @@ class NvidiaArchiveManifest(ArchiveModel):
         return value.astimezone(timezone.utc)
 
     @model_validator(mode="after")
-    def _complete_12_camera_fixture(self) -> NvidiaArchiveManifest:
-        expected = {f"Cam{index:03d}" for index in range(1, 13)}
+    def _complete_camera_fixture(self) -> NvidiaArchiveManifest:
+        count = 12 if self.dataset == "NVIDIA-MTMC-12cam" else 4
+        expected = {f"Cam{index:03d}" for index in range(1, count + 1)}
         if set(self.cameras) != expected:
             missing = sorted(expected - set(self.cameras))
             extra = sorted(set(self.cameras) - expected)
             raise ValueError(
-                f"NVIDIA archive must contain Cam001..Cam012; "
+                f"NVIDIA archive must contain Cam001..Cam{count:03d}; "
                 f"missing={missing}, extra={extra}"
             )
         if not self.version or self.version.lower() == "latest":

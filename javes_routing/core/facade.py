@@ -1,6 +1,7 @@
 """Convenience boundary returning both logical and already-rendered output."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from javes_contracts import (
@@ -17,7 +18,7 @@ from .step import step
 
 def step_and_render(
     state: SearchState,
-    probe_results: list[ProbeResult | dict],
+    probe_results: Sequence[ProbeResult | dict],
     graph: SiteGraph,
     anchors: Anchors,
     params: RoutingParams,

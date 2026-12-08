@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import argparse
 import os
-import time
-
 from javes_main.adapters.artifacts import FileArtifactStore
 from javes_workers import HttpWorkerClient
+from javes_workers.polling import run_worker_loop
 from javes_telemetry import configure_telemetry, shutdown_telemetry
 
 from .factory import build_local_retention_worker
@@ -26,6 +25,8 @@ def main() -> None:
     args = parser.parse_args()
     if not args.token:
         parser.error("--token or JAVES_RETENTION_WORKER_TOKEN is required")
+    if args.poll_seconds < 0:
+        parser.error("--poll-seconds must not be negative")
     configure_telemetry("javes-retention-worker")
 
     worker = build_local_retention_worker(
@@ -35,12 +36,7 @@ def main() -> None:
     client = HttpWorkerClient(args.main_url, "retention", args.token, args.worker_id)
     runner = RetentionTaskRunner(worker, client)
     try:
-        while True:
-            processed = runner.run_once()
-            if args.once:
-                break
-            if not processed:
-                time.sleep(args.poll_seconds)
+        run_worker_loop(runner.run_once, poll_seconds=args.poll_seconds, once=args.once)
     finally:
         worker.close()
         shutdown_telemetry()

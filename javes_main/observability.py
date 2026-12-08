@@ -71,6 +71,7 @@ def configure_json_logging(level: str = "INFO") -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     root.handlers[:] = [handler]
     try:
         from javes_telemetry import logging_handler

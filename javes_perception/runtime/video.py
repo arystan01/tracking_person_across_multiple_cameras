@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Iterator
 
 import cv2
+import numpy as np
 
 from ..core.config import CameraSource
 
@@ -47,7 +48,9 @@ class LocalVideoArchive:
             self._meta[camera_id] = (fps, count)
         return self._meta[camera_id]
 
-    def window(self, camera_id: str, t_from: datetime, t_to: datetime) -> VideoWindow | None:
+    def window(
+        self, camera_id: str, t_from: datetime, t_to: datetime, *, site_id: str | None = None,
+    ) -> VideoWindow | None:
         source = self.cameras[camera_id]
         fps, count = self._video_meta(camera_id)
         video_end = source.start + timedelta(seconds=count / fps)
@@ -63,7 +66,7 @@ class LocalVideoArchive:
             archive_id=source.archive_id or f"file:{camera_id}",
         )
 
-    def frames(self, window: VideoWindow, sample_fps: float) -> Iterator[tuple[datetime, object]]:
+    def frames(self, window: VideoWindow, sample_fps: float) -> Iterator[tuple[datetime, np.ndarray]]:
         source = self.cameras[window.camera_id]
         fps, count = self._video_meta(window.camera_id)
         first = math.ceil((window.t_from - source.start).total_seconds() * fps)

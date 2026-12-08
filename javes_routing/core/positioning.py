@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict, deque
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Literal, TypedDict
 
 from javes_contracts import (
     CameraDef,
@@ -15,6 +16,7 @@ from javes_contracts import (
     SearchState,
     SiteGraph,
     TrajectoryPoint,
+    WalkEdgeDef,
 )
 
 from .params import RoutingParams
@@ -25,6 +27,24 @@ from .ground import (
     walk_edge_distance_m,
     walk_edge_points,
 )
+
+
+class _ReachableSegmentData(TypedDict):
+    edge: WalkEdgeDef
+    probability: float
+    points: list[tuple[float, float]]
+    progress: float
+    approximate: bool
+
+
+def hypothesis_rank(hypothesis: Hypothesis) -> tuple[float, float, str]:
+    """Break a score tie in favor of more observed time, excluding gaps."""
+    observed_seconds = sum(
+        (segment.points[-1].timestamp - segment.points[0].timestamp).total_seconds()
+        for segment in hypothesis.observed_segments
+        if segment.points
+    )
+    return -hypothesis.score, -observed_seconds, hypothesis.id
 
 
 def project_trajectory(
@@ -128,17 +148,17 @@ def _observed_segments(
                 segments.append((distance_m, duration_s, left.error_m + right.error_m))
         return segments
     for visit in hypothesis.visits:
-        for left, right in zip(
+        for start, end in zip(
             visit.projected_trajectory, visit.projected_trajectory[1:]
         ):
-            if left.floor_id != right.floor_id:
+            if start.floor_id != end.floor_id:
                 continue
-            scale = _floor_scale(graph, left.floor_id)
-            duration_s = (right.timestamp - left.timestamp).total_seconds()
+            scale = _floor_scale(graph, start.floor_id)
+            duration_s = (end.timestamp - start.timestamp).total_seconds()
             if scale is None or duration_s <= 0:
                 continue
-            distance_m = math.hypot(right.x - left.x, right.y - left.y) * scale
-            error_m = left.calibration_error_m + right.calibration_error_m
+            distance_m = math.hypot(end.x - start.x, end.y - start.y) * scale
+            error_m = start.calibration_error_m + end.calibration_error_m
             segments.append((distance_m, duration_s, error_m))
     return segments
 
@@ -174,7 +194,7 @@ def movement_ranges(
     ]
     inferred_distance = sum(inferred_distances)
     total = observed_distance + inferred_distance
-    distance_source = (
+    distance_source: Literal["OBSERVED", "INFERRED", "FALLBACK", "MIXED"] = (
         "MIXED"
         if observed and inferred_distances
         else "OBSERVED"
@@ -320,11 +340,12 @@ def _empty_probe_factor(
     target: str,
     graph: SiteGraph,
     state: SearchState | None,
-    after: datetime,
+    arrival_at: datetime,
+    now: datetime,
     params: RoutingParams,
 ) -> float:
-    """Down-weight a branch only when its camera coverage was fully checked empty."""
-    if state is None or graph.walk_graph is None:
+    """Down-weight a branch when completed empty coverage includes its earliest arrival."""
+    if state is None or graph.walk_graph is None or arrival_at >= now:
         return 1.0
     node = graph.walk_graph.nodes.get(target)
     if node is None:
@@ -342,10 +363,12 @@ def _empty_probe_factor(
             and window.status.value == "DONE"
             and window.coverage_ratio >= 1.0
             and not window.found
-            and (window.t_to is None or window.t_to >= after)
+            and window.t_to is not None
+            and window.t_from <= arrival_at < window.t_to <= now
             for window in state.probed_windows
         ):
-            return max(1.0 - (camera.p_det or params.p_det), 0.0)
+            p_det = camera.p_det if camera.p_det is not None else params.p_det
+            return max(1.0 - p_det, 0.0)
     return 1.0
 
 
@@ -371,10 +394,10 @@ def reachable_area(
         return [], []
 
     node_probability: dict[str, float] = defaultdict(float)
-    segment_data: dict[str, dict[str, object]] = {}
+    segment_data: dict[str, _ReachableSegmentData] = {}
 
     def record_segment(
-        edge,
+        edge: WalkEdgeDef,
         points: list[tuple[float, float]],
         distance_m: float,
         available_m: float,
@@ -401,9 +424,9 @@ def reachable_area(
             }
         else:
             previous["probability"] = min(
-                float(previous["probability"]) + probability, 1.0
+                previous["probability"] + probability, 1.0
             )
-            if progress > float(previous["progress"]):
+            if progress > previous["progress"]:
                 previous["points"] = visible
                 previous["progress"] = progress
         return progress >= 1.0 - 1e-9
@@ -446,8 +469,12 @@ def reachable_area(
         weighted = [
             max(edge.branch_prior or 1.0, params.reachable_probability_epsilon)
             * _direction_weight(points, heading, params.reachable_heading_kappa)
-            * _empty_probe_factor(target, graph, state, last_point.timestamp, params)
-            for edge, points, _, target in directions
+            * _empty_probe_factor(
+                target, graph, state,
+                last_point.timestamp + timedelta(seconds=distance_m / params.max_speed),
+                now, params,
+            )
+            for edge, points, distance_m, target in directions
         ]
         total_weight = sum(weighted) or 1.0
         for (edge, points, distance_m, target), weight in zip(directions, weighted):
@@ -509,9 +536,11 @@ def reachable_area(
                 else 1.0
             )
             * _empty_probe_factor(
-                edge.target, graph, state, last_point.timestamp, params
+                edge.target, graph, state,
+                last_point.timestamp + timedelta(seconds=(spent_m + distance) / params.max_speed),
+                now, params,
             )
-            for edge, _ in viable
+            for edge, distance in viable
         ]
         weight_total = sum(weights) or 1.0
         for (edge, distance), weight in zip(viable, weights):
@@ -547,10 +576,10 @@ def reachable_area(
 
     canonical_node_probability: dict[str, float] = defaultdict(float)
     for node_id, probability in node_probability.items():
-        node = graph.walk_graph.nodes.get(node_id)
+        walk_node = graph.walk_graph.nodes.get(node_id)
         canonical_id = (
             "OUTSIDE"
-            if node is not None and node.kind == "OUTSIDE"
+            if walk_node is not None and walk_node.kind == "OUTSIDE"
             else node_id
         )
         canonical_node_probability[canonical_id] += probability
@@ -559,18 +588,18 @@ def reachable_area(
     segments = [
         ReachableSegment(
             edge_id=edge_id,
-            source=data["edge"].source,  # type: ignore[union-attr]
-            target=data["edge"].target,  # type: ignore[union-attr]
-            probability=round(float(data["probability"]), 6),
-            floor_id=data["edge"].floor_id,  # type: ignore[union-attr]
-            points=data["points"],  # type: ignore[arg-type]
-            width_m=data["edge"].width_m,  # type: ignore[union-attr]
-            progress=round(float(data["progress"]), 6),
-            approximate=bool(data["approximate"]),
+            source=data["edge"].source,
+            target=data["edge"].target,
+            probability=round(data["probability"], 6),
+            floor_id=data["edge"].floor_id,
+            points=data["points"],
+            width_m=data["edge"].width_m,
+            progress=round(data["progress"], 6),
+            approximate=data["approximate"],
         )
         for edge_id, data in sorted(
             segment_data.items(),
-            key=lambda item: (-float(item[1]["probability"]), item[0]),
+            key=lambda item: (-item[1]["probability"], item[0]),
         )
     ]
     nodes = [

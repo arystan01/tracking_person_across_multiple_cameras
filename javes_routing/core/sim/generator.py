@@ -5,7 +5,7 @@ from javes_contracts import SiteGraph, CameraDef, EdgeDef, BlindNodeDef, Outside
 
 def generate_ring_graph(
     n_cameras: int,
-    chords: list[tuple[int, int]] = None,
+    chords: list[tuple[int, int]] | None = None,
     with_blind_nodes: bool = False,
     with_outside: bool = False,
 ) -> SiteGraph:
