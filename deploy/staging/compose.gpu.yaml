@@ -2,6 +2,7 @@ services:
   perception-worker:
     environment:
       NVIDIA_VISIBLE_DEVICES: all
+      JAVES_PERCEPTION_DEVICE: cuda
     deploy:
       resources:
         reservations:
