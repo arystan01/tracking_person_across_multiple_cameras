@@ -1,0 +1,77 @@
+name: Compose MVP check
+
+on:
+  push:
+    branches: [codex/compose-mvp-check]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-mvp-check
+  cancel-in-progress: true
+
+jobs:
+  compose-mvp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - name: Prepare fresh credentials, certificate and reference photos
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+          readme = Path('README.md').read_text()
+          section = readme.split('## Run the NVIDIA demo', 1)[1].split('## Runtime topology', 1)[0]
+          steps = re.findall(r'```bash\n(.*?)```', section, flags=re.DOTALL)
+          subprocess.run(['bash', '-e', '-c', steps[0]], check=True, capture_output=True)
+          if not __import__('shutil').which('ffmpeg'):
+              subprocess.run(['sudo', 'apt-get', 'update'], check=True)
+              subprocess.run(['sudo', 'apt-get', 'install', '-y', 'ffmpeg'], check=True)
+          subprocess.run(['bash', '-e', '-c', steps[2]], check=True)
+          PY
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          printf 'JAVES_BOOTSTRAP_PASSWORD=%s\n' "$password" >> "$GITHUB_ENV"
+          mkdir -p artifacts/compose-mvp
+      - name: Build and start the documented Compose stack
+        run: |
+          docker compose version
+          docker compose --env-file deploy/staging/.env -f deploy/staging/compose.yaml --profile tls config -q
+          docker compose --env-file deploy/staging/.env -f deploy/staging/compose.yaml --profile tls up -d --build --wait --wait-timeout 240
+          curl --fail --silent --show-error --cacert runtime/tls/tls.crt https://localhost:8443/health/live
+          docker compose --env-file deploy/staging/.env -f deploy/staging/compose.yaml --profile tls exec -T -e JAVES_BOOTSTRAP_PASSWORD main-api javes-main-bootstrap-root --username demo-admin
+      - name: Install Chromium
+        working-directory: frontend
+        run: |
+          npm ci --legacy-peer-deps
+          npx playwright install --with-deps chromium
+      - name: Check real 4cam and 12cam cases in Chromium
+        working-directory: frontend
+        run: node e2e/compose-mvp.mjs
+      - name: Record Compose service status
+        if: always()
+        run: |
+          if [ -f deploy/staging/.env ]; then
+            docker compose --env-file deploy/staging/.env -f deploy/staging/compose.yaml --profile tls ps -a
+          fi
+      - name: Report unhealthy service logs
+        if: failure()
+        run: |
+          if [ -f deploy/staging/.env ]; then
+            docker compose --env-file deploy/staging/.env -f deploy/staging/compose.yaml --profile tls logs --no-color --tail 40
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compose-mvp-result
+          path: artifacts/compose-mvp/report.json
+          if-no-files-found: ignore
+          retention-days: 7
