@@ -377,7 +377,7 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
-    networks: [javes-internal]
+    networks: [javes-ingress, javes-internal]
 
   backup:
     profiles: [backup]
@@ -393,6 +393,7 @@ services:
     restart: "no"
 
 networks:
+  javes-ingress: {}
   javes-internal:
     internal: true
 

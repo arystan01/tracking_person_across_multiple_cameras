@@ -123,6 +123,8 @@ python -m pytest -q tests/test_adapter_acceptance.py \
 Run these commands from the repository root with Docker Engine, Docker Compose
 v2, Python 3, OpenSSL and FFmpeg available. The default uses CPU and includes
 PostgreSQL, both NVIDIA recordings, the Dashboard and all workers.
+The HTTPS proxy is published on loopback. Only the proxy joins the ingress
+network, and the application services communicate on the internal network.
 
 Create the local credentials and certificate once per checkout:
 
@@ -341,12 +343,16 @@ fails before loading the models. The failure is available in `manifest-audit.jso
 Use `JAVES_REAL_CV_DIAGNOSTICS=1` for a local diagnostic extraction on this
 manifest. A diagnostic run still fails acceptance.
 
-Verification on 2026-12-09 covered a browser case on each NVIDIA site with
-native PostgreSQL, real Perception, Routing and Clip. Both cases produced a
-route SVG and playable MP4. GitHub Actions passed fast Python 3.11/3.13,
-PostgreSQL, Dashboard, Clip media and dependency/container security. The
-real-CV job stops at the source-label audit. The previous 32.43% false identity
-result used the old labels. The release threshold remains <=5%.
+The clean Docker Compose rehearsal on 2026-12-09 built the images and started
+the stack with a fresh PostgreSQL database. Chromium signed in over HTTPS and
+processed a real case on each NVIDIA site. Both cases displayed the Routing
+map and played a merged MP4 from confirmed evidence.
+[Compose MVP check](https://github.com/arystan01/tracking_person_across_multiple_cameras/actions/runs/48231162445).
+
+GitHub Actions also passed fast Python 3.11/3.13, PostgreSQL, Dashboard, Clip
+media and dependency/container security. The real-CV acceptance job stops at
+the source-label audit. The previous 32.43% false identity result used the old
+labels. The release threshold remains <=5%.
 
 Release evidence is accepted only through `javes-nvidia-acceptance` v2. Every
 referenced dataset/site/params/model/report file is confined to the bundle

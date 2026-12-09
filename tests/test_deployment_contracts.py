@@ -62,6 +62,8 @@ def test_container_and_proxy_contract_run_unprivileged_with_tls() -> None:
     assert "COPY javes_telemetry javes_telemetry" in dockerfile
     assert "COPY javes_archive javes_archive" in dockerfile
     assert "AS perception-runtime" in dockerfile
+    assert "libgl1 libglib2.0-0t64 libxcb1" in dockerfile
+    assert "python -c 'import cv2'" in dockerfile
     assert "AS clip-runtime" in dockerfile
     assert "apt-get install --no-install-recommends -y ffmpeg" in dockerfile
 
@@ -97,6 +99,12 @@ def test_staging_compose_is_api_first_private_and_persistent() -> None:
     assert proxy["cap_drop"] == ["ALL"]
     assert proxy["ports"] == ["127.0.0.1:${JAVES_TLS_PORT:-8443}:8443"]
     assert "https://127.0.0.1:8443/health/live" in proxy["healthcheck"]["test"]
+    assert set(proxy["networks"]) == {"javes-ingress", "javes-internal"}
+    ingress_services = {
+        name for name, service in services.items()
+        if "javes-ingress" in service.get("networks", [])
+    }
+    assert ingress_services == {"reverse-proxy"}
     assert (
         services["migrate"]["depends_on"]["postgres"]["condition"] == "service_healthy"
     )
