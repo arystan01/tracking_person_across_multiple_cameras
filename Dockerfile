@@ -49,8 +49,12 @@ CMD ["--host", "0.0.0.0", "--port", "8080"]
 
 FROM runtime-base AS perception-runtime
 USER root
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y libgl1 libglib2.0-0t64 libxcb1 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=perception-builder /wheels-perception /wheels
 RUN python -m pip install --no-cache-dir /wheels/* \
+    && python -c 'import cv2' \
     && python -m pip uninstall --yes pip \
     && rm -rf /wheels
 USER 10001:10001

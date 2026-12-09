@@ -105,7 +105,20 @@ try {
     const generate = page.locator('.merged-video-panel').getByRole('button', { name: 'Generate merged video' })
     await generate.waitFor()
     await generate.click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const submitted = page.waitForResponse((res) => res.url().endsWith('/commands/export') && res.request().method() === 'POST')
+      await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+      const result = await submitted
+      if (result.ok()) break
+      const problem = await result.json()
+      const canRetry = problem.code === 'REVISION_CONFLICT' || /route recalculation must complete/i.test(problem.detail ?? '')
+      if (result.status() !== 409 || !canRetry || attempt === 4) {
+        throw Error(`Export request returned ${result.status()} ${problem.code}: ${problem.detail ?? ''}`)
+      }
+      console.log(`Retrying export after a concurrent case update (${problem.code})`)
+      await delay(1500)
+    }
     const saved = await waitForView(id, (value) => value.lifecycle === 'SAVED' && value.export?.status === 'READY', 'generating merged video')
     const movie = page.getByLabel('Merged case video', { exact: true })
     await movie.waitFor()
