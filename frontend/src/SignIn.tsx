@@ -1,20 +1,30 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { Aperture, ArrowRight, Camera, Eye, EyeOff, Layers, LockKeyhole, UserRound } from 'lucide-react'
+import { Aperture, ArrowRight, Camera, Eye, EyeOff, KeyRound, Layers, LockKeyhole, UserRound } from 'lucide-react'
 
 type SignInProps = {
   signIn: (username: string, password: string) => void
   busy: boolean
   error: string
   notice?: string
+  demo?: { username: string; password: string }
 }
 
-export function SignIn({ signIn, busy, error, notice }: SignInProps) {
+export function SignIn({ signIn, busy, error, notice, demo }: SignInProps) {
   const username = useRef<HTMLInputElement>(null)
   const password = useRef<HTMLInputElement>(null)
   const [showPassword, setShowPassword] = useState(false)
 
   return <SignInLayout title="Sign in to TRACE"
     description="Use your JAVES-AI account to open your case workspace.">
+    {demo && <div className="demo-signin-account">
+      <span><KeyRound size={16} aria-hidden="true"/>Local demo account</span>
+      <button type="button" disabled={busy} onClick={() => {
+        if (!username.current || !password.current) return
+        username.current.value = demo.username
+        password.current.value = demo.password
+        setShowPassword(false)
+      }}>Fill credentials</button>
+    </div>}
     <form className="form demo-signin-form" aria-busy={busy} onSubmit={(event) => {
       event.preventDefault()
       if (busy || !username.current || !password.current) return

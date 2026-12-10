@@ -1,12 +1,22 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Gavel, History, LockKeyhole, UnlockKeyhole } from 'lucide-react'
-import { type CaseView, type Controls, type DecisionRecord, type LegalHold } from './controls'
-import { label, time } from './Workspace'
+import { CalendarClock, Gavel, History, LockKeyhole, UnlockKeyhole } from 'lucide-react'
+import { type CaseDetail, type CaseView, type Controls, type DecisionRecord, type LegalHold } from './controls'
+import { dateTime, label } from './Workspace'
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'The action could not be completed.'
 
-export function CaseGovernance({ client, view, canReview, canLegalHold, onView, refresh, refreshKey = 0 }: {
-  client: Controls; view: CaseView; canReview: boolean; canLegalHold: boolean
+function retentionSummary(lifecycle: string, due: string | null | undefined, activeHolds: number) {
+  if (lifecycle === 'DELETED') return 'Case content has been deleted. Audit records are kept.'
+  if (activeHolds > 0) return 'Deletion is paused by ' + activeHolds + ' active legal hold' + (activeHolds === 1 ? '' : 's') + '.' +
+    (due ? ' The retention period ends ' + dateTime(due) + ' KST.' : '')
+  if (lifecycle === 'DELETE_REQUESTED') return 'Deletion has been requested and is in progress.'
+  if (due) return 'Case data is scheduled for deletion on ' + dateTime(due) + ' KST, unless a legal hold is set.'
+  if (['PREPARING', 'SEARCHING'].includes(lifecycle)) return 'The retention period starts when the search closes. The deletion date will appear here.'
+  return 'No deletion date is available for this case.'
+}
+
+export function CaseGovernance({ client, view, detail, canReview, canLegalHold, onView, refresh, refreshKey = 0 }: {
+  client: Controls; view: CaseView; detail?: CaseDetail; canReview: boolean; canLegalHold: boolean
   onView: (view: CaseView) => void; refresh: () => void; refreshKey?: number
 }) {
   const [decisions, setDecisions] = useState<DecisionRecord[]>([])
@@ -107,6 +117,8 @@ export function CaseGovernance({ client, view, canReview, canLegalHold, onView, 
 
   return <section className="panel governance" aria-labelledby="governance-title">
     <header className="panel-head"><div><h2 id="governance-title">Review history and governance</h2><p>Immutable operator decisions, case events and preservation controls.</p></div><Gavel size={18}/></header>
+    <p className="retention-summary"><CalendarClock size={17} aria-hidden="true"/><span><strong>Data retention</strong>
+      {retentionSummary(view.lifecycle, detail?.retention_due_at, holds.filter((item) => item.active).length)}</span></p>
     {loadErrors.length > 0 && <div className="notice error" role="alert">
       {loadErrors.map((error) => <p key={error}>{error}</p>)}
       <button className="secondary" disabled={loading} onClick={() => setCycle((value) => value + 1)}>
@@ -116,7 +128,7 @@ export function CaseGovernance({ client, view, canReview, canLegalHold, onView, 
     {actionError && <p className="notice error" role="alert">{actionError}</p>}
     {canReview && <details open><summary><History size={15}/> Decision history ({decisions.length})</summary>
       {decisions.length === 0 ? <p className="muted">No operator decisions recorded.</p> : <ul className="governance-list">{decisions.map((record) => <li key={record.decision_id}>
-        <span><strong>{label(record.decision)}</strong> · {record.candidate_id}<small>{time(record.occurred_at)} KST · {record.active ? 'Active' : 'Revoked'}</small></span>
+        <span><strong>{label(record.decision)}</strong> · {record.candidate_id}<small>{dateTime(record.occurred_at)} KST · {record.active ? 'Active' : 'Revoked'}</small></span>
         {record.active && <form onSubmit={(event) => { event.preventDefault(); void revoke(record, event.currentTarget) }}>
           <input name="reason" required maxLength={1000} placeholder="Reason for revoke" aria-label={'Revoke reason for ' + record.decision_id}/>
           <button className="secondary" disabled={busy}>Revoke</button>
@@ -127,7 +139,7 @@ export function CaseGovernance({ client, view, canReview, canLegalHold, onView, 
       <summary>Reported sightings ({view.manual_sightings?.length ?? 0})</summary>
       <ul className="governance-list">{view.manual_sightings?.map((item) => <li key={item.sighting_id}>
         <span><strong>{item.camera_id ?? item.zone_id ?? item.node_id}</strong>
-          <small>{time(item.observed_at)} KST · {label(item.source)} · Unverified</small></span>
+          <small>{dateTime(item.observed_at)} KST · {label(item.source)} · Unverified</small></span>
       </li>)}</ul>
       {canReview && <form className="form" onSubmit={reportSighting}>
         <div className="field-row">
@@ -165,7 +177,7 @@ export function CaseGovernance({ client, view, canReview, canLegalHold, onView, 
           }}><UnlockKeyhole size={14}/> Release</button>)}</li>)}</ul>
     </details>}
     <details><summary><History size={15}/> Case events ({events.length})</summary>
-      <ol className="event-list">{events.slice().reverse().map((event, index) => <li key={String(event.event_id ?? index)}><strong>{label(String(event.event_type ?? 'event'))}</strong><span>{time(String(event.occurred_at ?? ''))} KST</span></li>)}</ol>
+      <ol className="event-list">{events.slice().reverse().map((event, index) => <li key={String(event.event_id ?? index)}><strong>{label(String(event.event_type ?? 'event'))}</strong><span>{dateTime(String(event.occurred_at ?? ''))} KST</span></li>)}</ol>
     </details>
   </section>
 }

@@ -21,6 +21,18 @@ creation → candidate review → server-rendered route SVG → clips/export/ret
 Appearance similarity is a technical ranking signal and is never presented as an
 identity probability.
 
+## Local demo
+
+`python -m tests.support.local_dashboard` (from the repository root, needs `ffmpeg`) runs the
+real Controls, Routing and BFF on the recorded warehouse footage; detections come from
+annotations, not a model. It also serves `/dashboard-api/local-demo`, which turns on the camera
+wall, **Create demo case** and **Fill credentials**. The production BFF has no such address, so
+those stay hidden there.
+
+See [dashboard changes, 4 December 2026](docs/dashboard-changes-2026-12-04.html) for an illustrated summary.
+
+`src/test/features.test.tsx` lists the operator features that must survive refactoring.
+
 In **New case → Site and version**, choose the NVIDIA 4-camera recording
 (60 seconds) or the 12-camera recording (20 seconds). The staging stack publishes
 both site versions. The form uses the selected recording's camera list and time

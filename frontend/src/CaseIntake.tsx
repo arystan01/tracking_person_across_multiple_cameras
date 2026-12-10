@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { FolderKanban, ImagePlus, Plus } from 'lucide-react'
 import { CropEditor } from './CropEditor'
 import { fullCrop } from './crop'
+import { FolderKanban, ImagePlus, Plus } from 'lucide-react'
 
 const formatted = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -159,7 +159,7 @@ export function CaseIntake({ locations, locationKey, period, submit }: {
       <label className="file-field"><input type="file" aria-label="Reference photo" disabled={busy} accept="image/jpeg,image/png,.jpg,.jpeg,.png" onChange={(e) => readFile(e.target.files?.[0])}/></label>
       {fileError && <p className="notice error" role="alert">{fileError}</p>}
       {src && <>
-        <p className="muted">Drag to select the person, or enter the crop edges below.</p>
+        <p className="muted">Drag on the photo to select the person. Drag inside the box to move it, or a corner to resize it. You can also enter the crop edges below.</p>
         <CropEditor crop={crop} change={setCrop} disabled={busy}>
           <PhotoCanvas src={src} crop={fullCrop} rotation={rotation} className="crop-source" name="Full reference photo"/>
         </CropEditor>
@@ -183,6 +183,8 @@ export function CaseIntake({ locations, locationKey, period, submit }: {
     <section className="panel form intake-card">
       <header className="ops-panel-header"><span className="ops-panel-icon"><FolderKanban size={18}/></span><div><h2>Case information</h2><p>Record the last known sighting</p></div></header>
       <div className="intake-fields">
+      <label>Case title<input name="title" maxLength={120} pattern=".*\S.*" title="Enter a title" placeholder="For example, Woman in red dress" required disabled={busy}/></label>
+      <p className="muted">Shown in the case list and report. Avoid using a full name.</p>
       <label>Last-known camera or zone<select key={locationKey} name="camera" required disabled={busy}>{Object.entries(locations).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
       <div className="field-row" key={locationKey + '-known'}>
         <label>Last-known date<input type="date" name="date" defaultValue={known.date} required disabled={busy}/></label>

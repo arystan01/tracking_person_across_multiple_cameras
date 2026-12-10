@@ -12,10 +12,10 @@ beforeAll(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 it('shows a review suggestion without treating it as a decision', () => {
-  render(<ReviewQueue items={[{
+  render(<ReviewQueue view={{ candidates: [{
     candidate_id: 'candidate', tracklet_id: 'tracklet', camera_id: 'Cam003',
     decision_state: 'UNREVIEWED', flags: ['EARLY_REVIEW'],
-  }]} onPick={vi.fn()}/>)
+  }] }} onPick={vi.fn()}/>)
   expect(screen.getByRole('button', { name: /Cam003.*Review suggested/ })).toBeInTheDocument()
   expect(screen.getByText('1 awaiting review')).toBeInTheDocument()
 })
@@ -71,7 +71,7 @@ it('shows versioned case details and loads the reference only when expanded', as
 it('warns about a long gap without making or overriding a candidate decision', () => {
   const submit = vi.fn()
   render(<CandidateDialog candidate={{ candidate_id: 'candidate', tracklet_id: 'tracklet',
-    decision_state: 'UNREVIEWED', flags: ['LONG_GAP'] }} submit={submit} close={vi.fn()} canReview={false} busy={false}/>)
+    decision_state: 'UNREVIEWED', flags: ['LONG_GAP'] }} view={{}} submit={submit} close={vi.fn()} canReview={false} busy={false}/>)
   expect(screen.getByRole('status')).toHaveTextContent('Long gap before this sighting')
   expect(screen.queryByRole('button', { name: 'Confirm match' })).not.toBeInTheDocument()
   expect(submit).not.toHaveBeenCalled()
@@ -105,7 +105,7 @@ it('opens published evidence by tracklet without guessing a candidate from its c
     candidates: [evidence, { ...evidence, candidate_id: 'different', tracklet_id: 'other' }],
   })} cycle={0} onPick={onPick}/>)
   fireEvent.click(screen.getByText('Route sightings (3)'))
-  const links = screen.getAllByRole('button', { name: /Open evidence for sighting/ })
+  const links = screen.getAllByRole('button', { name: /^Open sighting/ })
   expect(links).toHaveLength(1)
   fireEvent.click(links[0])
   expect(onPick).toHaveBeenCalledExactlyOnceWith(evidence)
