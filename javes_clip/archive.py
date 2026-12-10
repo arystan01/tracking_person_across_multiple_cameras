@@ -36,7 +36,7 @@ class HttpClipArchive:
     @contextmanager
     def segment(self, command, workdir: Path):
         request = VideoSegmentRequest(request_id=command.clip_request_id, camera_id=command.camera_id,
-                                      t_from=command.t_from, t_to=command.t_to)
+                                      site_id=command.site_id, t_from=command.t_from, t_to=command.t_to)
         with operation('clip.archive.resolve', {'component': 'clip', 'operation': 'resolve'}):
             response = self.client.post(self.base_url+'/v1/video-segments', headers=self.headers, json=request.model_dump(mode='json'))
         response.raise_for_status()

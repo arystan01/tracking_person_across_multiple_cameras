@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import httpx
 
 from javes_contracts import (
@@ -14,6 +16,16 @@ from javes_contracts import (
     WorkerTaskResultRequest,
 )
 from javes_contracts.trace import outbound_trace_headers
+
+
+def is_revision_conflict(response: httpx.Response) -> bool:
+    if response.status_code != 409:
+        return False
+    try:
+        problem = response.json()
+    except ValueError:
+        return False
+    return isinstance(problem, dict) and problem.get("code") == "REVISION_CONFLICT"
 
 
 class HttpWorkerClient:
@@ -67,11 +79,16 @@ class HttpWorkerClient:
     def complete(
         self, task: WorkerTaskEnvelope, result: WorkerTaskResultRequest
     ) -> WorkerTaskAck:
-        response = self._client.post(
-            f"{self.main_url}/internal/v1/workers/{self.component}/tasks/{task.task_id}/result",
-            headers=self._request_headers(),
-            json=result.model_dump(mode="json"),
-        )
+        url = f"{self.main_url}/internal/v1/workers/{self.component}/tasks/{task.task_id}/result"
+        payload = result.model_dump(mode="json")
+        response = self._client.post(url, headers=self._request_headers(), json=payload)
+        # Main rolls back the callback transaction on revision conflict. The
+        # same leased receipt can be applied against the current revision.
+        for retry_delay in (0.05, 0.1):
+            if not is_revision_conflict(response):
+                break
+            time.sleep(retry_delay)
+            response = self._client.post(url, headers=self._request_headers(), json=payload)
         response.raise_for_status()
         return WorkerTaskAck.model_validate(response.json())
 

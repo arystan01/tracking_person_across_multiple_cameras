@@ -112,6 +112,18 @@
     "probe": {
       "$ref": "#/$defs/ProbeRequest"
     },
+    "site_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Site Id"
+    },
     "target_gallery_ref": {
       "title": "Target Gallery Ref",
       "type": "string"

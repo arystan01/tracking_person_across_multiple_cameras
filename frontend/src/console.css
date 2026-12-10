@@ -169,6 +169,15 @@
 .candidate-gap p { color:#f1d9ac; margin-top:2px }
 .route-sightings { padding:12px 4px 4px }
 .route-sightings p + p,.route-sightings details { margin-top:7px }
+.route-sightings li > button { margin:4px 0 4px 8px }
+.case-detail-body { display: flex; flex-wrap: wrap; align-items: start; gap: 18px; padding: 13px }
+.case-reference > summary { cursor: pointer; font-weight: 600 }
+.case-detail-body dl { flex: 1; min-width: min(340px, 100%); overflow-wrap: anywhere }
+.case-detail-body figure { margin: 0 }
+.case-detail-body img { display: block; max-width: 160px; max-height: 270px; border-radius: 8px; object-fit: contain }
+.case-detail-body figcaption { margin-top: 5px }
+.governance-list .hold-release-form { display: grid; gap: 8px; max-width: 100% }
+.hold-release-form label { display: grid; gap: 4px }
 @media(max-width:640px) {
   .search-stages { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
@@ -277,8 +286,6 @@ dialog.report-dialog { width:min(860px,calc(100% - 26px)) }
 .case-strip .link-button { margin:0; font-size:inherit }
 .strip-icon.teal { color:#a8dfcd; background:#203b34 }
 .case-details { margin-top:14px }
-.case-details > div { display:grid; grid-template-columns:auto minmax(0,1fr); gap:18px; padding:13px }
-.case-details > div > img { max-width:160px; max-height:270px; border-radius:8px }
 .case-details .candidate-details { margin:0 }
 .recording-jumps { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0 }
 .recording-jumps b { color:#22b8dc }
@@ -286,7 +293,6 @@ dialog.report-dialog { width:min(860px,calc(100% - 26px)) }
 .report-notes textarea { width:100%; resize:vertical }
 .report-note-text { white-space:pre-wrap }
 .trace-console .ops-find-grid { align-items:start }
-@media (max-width:600px) { .case-details > div { grid-template-columns:minmax(0,1fr) } }
 @media print { .report-notes { display:none !important } }
 @media (max-width:600px) { .trace-console .monitor .panel-head { flex-wrap:wrap } }
 .map-legend button { display:flex; align-items:center; gap:6px; margin:-3px -6px; padding:3px 6px; border:1px solid var(--line); border-radius:6px; background:none; color:inherit; font:inherit }

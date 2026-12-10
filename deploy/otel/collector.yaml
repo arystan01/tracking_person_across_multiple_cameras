@@ -8,23 +8,39 @@ processors:
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
+  attributes/private_http:
+    actions:
+      - {key: url.full, action: delete}
+      - {key: url.path, action: delete}
+      - {key: url.query, action: delete}
+      - {key: http.url, action: delete}
+      - {key: http.target, action: delete}
+      - {key: http.request.header.authorization, action: delete}
+      - {key: http.request.header.cookie, action: delete}
+      - {key: http.response.header.set_cookie, action: delete}
   batch: {timeout: 1s}
 
 exporters:
   otlphttp/backend:
     endpoint: http://observability-backend:4318
+    sending_queue:
+      storage: file_storage
+      queue_size: 1000
   debug:
     verbosity: basic
 
 extensions:
   health_check: {endpoint: 0.0.0.0:13133}
+  file_storage:
+    directory: /var/lib/javes-otel/queue
+    fsync: true
 
 service:
-  extensions: [health_check]
+  extensions: [health_check, file_storage]
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter, attributes/private_http, batch]
       exporters: [otlphttp/backend, debug]
     metrics:
       receivers: [otlp]
@@ -32,5 +48,5 @@ service:
       exporters: [otlphttp/backend, debug]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter, attributes/private_http, batch]
       exporters: [otlphttp/backend, debug]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from javes_contracts import ClipLifecycleState, DecisionRecordView, Hypothesis
+from javes_contracts import CandidateView, ClipLifecycleState, DecisionRecordView, Hypothesis
 
 from javes_main.domain.models import (
     CaseRecord,
@@ -97,11 +97,12 @@ def _job_error(case: CaseRecord, job: JobRecord) -> dict:
 
 def _candidate_views(
     case: CaseRecord, decisions: list[DecisionRecordView]
-) -> list[dict]:
+) -> list[CandidateView]:
     active_decisions = {
         item.candidate_id: item for item in decisions if item.active
     }
-    values: list[dict] = []
+    early_review_ids = set(case.latest_route.step_result.needs_review) if case.latest_route else set()
+    values: list[CandidateView] = []
     for candidate_id, raw in case.candidates.items():
         candidate = dict(raw)
         tracklet_id = str(candidate.get("tracklet_id", ""))
@@ -123,6 +124,8 @@ def _candidate_views(
         clip_id = case.candidate_to_clip.get(candidate_id)
         clip = case.clips.get(clip_id or "")
         decision = active_decisions.get(candidate_id)
+        if decision is None and tracklet_id in early_review_ids:
+            candidate["flags"] = sorted(set(candidate.get("flags") or []) | {"EARLY_REVIEW"})
         candidate["clip_id"] = clip_id
         candidate["candidate_id"] = candidate_id
         candidate["decision_state"] = (
@@ -146,12 +149,13 @@ def _candidate_views(
             if clip is not None and clip.state is not None
             else "UNREVIEWED"
         )
-        values.append(candidate)
+        values.append(CandidateView.model_validate(candidate))
     return sorted(
         values,
         key=lambda item: (
-            -float(item.get("appearance_score", 0.0)),
-            str(item.get("candidate_id", "")),
+            "EARLY_REVIEW" not in item.flags,
+            -(item.appearance_score or 0.0),
+            item.candidate_id,
         ),
     )
 
@@ -220,7 +224,10 @@ def build_case_view(
     if case.lifecycle.value == "SEARCHING" and failed_routing:
         processing_status = "BLOCKED"
         processing_message = "Routing failed. Search cannot advance until the failed tasks are recovered."
-    elif any(item.attempt > 0 for item in routing_work):
+    elif any(
+        item.attempt > 1 or (item.attempt == 1 and item.state.value == "PENDING")
+        for item in routing_work
+    ):
         processing_status = "RETRYING"
         processing_message = "Retrying Routing after a temporary failure."
     elif active_video_jobs or routing_work or any(
@@ -368,13 +375,14 @@ def build_case_view(
         stop_reason=step.stop_reason.value if step.stop_reason is not None else None,
         best_hypothesis=(best.model_dump(mode="json") if best is not None else None),
         alternatives=alternatives,
-        candidates=[dict(item) for item in candidates],
+        candidates=candidates,
         estimate=step.estimate.model_dump(mode="json") if step.estimate is not None else None,
         route_presentation=(
             route.rendered.presentation.model_dump(mode="json")
             if route.rendered.presentation is not None
             else None
         ),
+        manual_sightings=step.state.manual_sightings,
         rendered_route_maps=maps,
         clips=visible_clips(),
         export=_export_view(case.request.case_id, case.export_ref),

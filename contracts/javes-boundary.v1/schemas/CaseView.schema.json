@@ -264,6 +264,100 @@
       "title": "CaseLifecycle",
       "type": "string"
     },
+    "ManualSighting": {
+      "additionalProperties": false,
+      "properties": {
+        "camera_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera Id"
+        },
+        "confidence": {
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "node_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node Id"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "title": "Observed At",
+          "type": "string"
+        },
+        "sighting_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Sighting Id",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "WITNESS",
+            "SECURITY_STAFF"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "uncertainty_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 600.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uncertainty S"
+        },
+        "zone_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone Id"
+        }
+      },
+      "required": [
+        "sighting_id",
+        "observed_at",
+        "confidence",
+        "source"
+      ],
+      "title": "ManualSighting",
+      "type": "object"
+    },
     "RouteMapView": {
       "additionalProperties": false,
       "properties": {
@@ -402,6 +496,13 @@
       ],
       "default": null,
       "title": "Live"
+    },
+    "manual_sightings": {
+      "items": {
+        "$ref": "#/$defs/ManualSighting"
+      },
+      "title": "Manual Sightings",
+      "type": "array"
     },
     "mode": {
       "anyOf": [

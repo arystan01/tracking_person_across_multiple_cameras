@@ -40,16 +40,24 @@
     ]
   },
   "yellow-top-woman": {
+    "provenance": "Manual pixel-coordinate review of the source videos. The positive subject wears a striped yellow blouse and black trousers. The Cam001 distractor wears a plain yellow top and a black skirt.",
+    "video_sha256": {
+      "Cam001": "04dbc3e0b3b5fe1d445f9d7619cb4d5507d326728acb2c573600ac348acd1bb8",
+      "Cam002": "f577a91f830221b3e15d8ad36c19c97a7d4929b2ad013a3eddd13c2ec83dddc4"
+    },
     "checkpoints": [
-      {"time_s": 16.0, "camera": "Cam001", "bbox_xyxy": [1880, 580, 1920, 708], "foot_point_px": [1901.0, 708.0]},
-      {"time_s": 20.0, "camera": "Cam001", "bbox_xyxy": [1421, 635, 1512, 828], "foot_point_px": [1466.5, 828.0]},
-      {"time_s": 24.0, "camera": "Cam001", "bbox_xyxy": [870, 775, 945, 971], "foot_point_px": [907.0, 971.0]},
-      {"time_s": 28.0, "camera": "Cam001", "bbox_xyxy": [820, 776, 876, 988], "foot_point_px": [848.0, 988.0]},
-      {"time_s": 30.0, "camera": "Cam001", "bbox_xyxy": [820, 776, 876, 987], "foot_point_px": [848.0, 987.0]},
-      {"time_s": 34.0, "camera": "Cam001", "bbox_xyxy": [200, 900, 276, 1080], "foot_point_px": [238.0, 1080.0]}
+      {"time_s": 10.0, "camera": "Cam002", "bbox_xyxy": [476, 153, 537, 282], "foot_point_px": [505.0, 277.0]},
+      {"time_s": 14.0, "camera": "Cam002", "bbox_xyxy": [642, 88, 685, 216], "foot_point_px": [667.0, 211.0]},
+      {"time_s": 18.0, "camera": "Cam002", "bbox_xyxy": [591, 31, 628, 145], "foot_point_px": [613.0, 142.0]},
+      {"time_s": 34.0, "camera": "Cam002", "bbox_xyxy": [622, 17, 657, 119], "foot_point_px": [644.0, 116.0]},
+      {"time_s": 38.0, "camera": "Cam002", "bbox_xyxy": [715, 59, 756, 176], "foot_point_px": [738.0, 173.0]},
+      {"time_s": 42.0, "camera": "Cam002", "bbox_xyxy": [767, 87, 810, 211], "foot_point_px": [791.0, 208.0]},
+      {"time_s": 46.0, "camera": "Cam002", "bbox_xyxy": [699, 106, 752, 227], "foot_point_px": [724.0, 224.0]},
+      {"time_s": 50.0, "camera": "Cam002", "bbox_xyxy": [435, 144, 483, 276], "foot_point_px": [469.0, 271.0]}
     ],
     "negative_checkpoints": [
-      {"time_s": 20.0, "camera": "Cam002", "bbox_xyxy": [574, 13, 608, 113], "foot_point_px": [591.0, 113.0]}
+      {"time_s": 20.0, "camera": "Cam001", "bbox_xyxy": [1421, 635, 1512, 828], "foot_point_px": [1466.5, 828.0]},
+      {"time_s": 30.0, "camera": "Cam001", "bbox_xyxy": [820, 776, 876, 987], "foot_point_px": [848.0, 987.0]}
     ]
   }
 }

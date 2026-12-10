@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -56,9 +57,13 @@ def test_container_and_proxy_contract_run_unprivileged_with_tls() -> None:
     assert "ssl_protocols TLSv1.2 TLSv1.3" in proxy
     assert "X-Forwarded-Proto https" in proxy
     assert "Strict-Transport-Security" in proxy
+    assert "'$request_method $status $request_time $request_id'" in proxy
+    assert "error_log /dev/null;" in proxy
     assert "COPY javes_telemetry javes_telemetry" in dockerfile
     assert "COPY javes_archive javes_archive" in dockerfile
     assert "AS perception-runtime" in dockerfile
+    assert "libgl1 libglib2.0-0t64 libxcb1" in dockerfile
+    assert "python -c 'import cv2'" in dockerfile
     assert "AS clip-runtime" in dockerfile
     assert "apt-get install --no-install-recommends -y ffmpeg" in dockerfile
 
@@ -89,6 +94,17 @@ def test_staging_compose_is_api_first_private_and_persistent() -> None:
     )
     exposed = {name for name, service in services.items() if service.get("ports")}
     assert exposed == {"reverse-proxy"}
+    proxy = services["reverse-proxy"]
+    assert proxy["user"] == "101:101"
+    assert proxy["cap_drop"] == ["ALL"]
+    assert proxy["ports"] == ["127.0.0.1:${JAVES_TLS_PORT:-8443}:8443"]
+    assert "https://127.0.0.1:8443/health/live" in proxy["healthcheck"]["test"]
+    assert set(proxy["networks"]) == {"javes-ingress", "javes-internal"}
+    ingress_services = {
+        name for name, service in services.items()
+        if "javes-ingress" in service.get("networks", [])
+    }
+    assert ingress_services == {"reverse-proxy"}
     assert (
         services["migrate"]["depends_on"]["postgres"]["condition"] == "service_healthy"
     )
@@ -99,7 +115,15 @@ def test_staging_compose_is_api_first_private_and_persistent() -> None:
     assert services["perception-worker"]["build"]["target"] == "perception-runtime"
     assert services["clip-worker"]["build"]["target"] == "clip-runtime"
     assert "/nvidia" in " ".join(services["clip-worker"]["command"])
-    assert any(str(volume).endswith(":/nvidia:ro") for volume in services["clip-worker"]["volumes"])
+    for name in ("perception-worker", "clip-worker"):
+        for dataset in ("mtmc_4cam", "mtmc_12cam"):
+            assert any(str(volume).endswith(f":/nvidia/{dataset}:ro") for volume in services[name]["volumes"])
+    sites = services["main-api"]["environment"]["JAVES_ALLOWED_SITE_VERSIONS"]
+    assert set(sites.split(",")) == {"nvidia-mtmc-12cam@nvidia-12cam-v2", "nvidia-mtmc-4cam@nvidia-4cam-v1"}
+    bootstrap = " ".join(services["site-config-init"]["command"])
+    assert bootstrap.count("--include-physical-12cam") == 2
+    for name in ("main-api", "scheduler"):
+        assert services[name]["environment"]["JAVES_ROUTING_PARAMS_VERSION"] == "${JAVES_ROUTING_PARAMS_VERSION:-nvidia-reacquisition-params-v3}"
 
 
 def test_staging_templates_have_no_real_secrets_or_fake_services() -> None:
@@ -113,6 +137,21 @@ def test_staging_templates_have_no_real_secrets_or_fake_services() -> None:
     assert "clip-worker:" in compose
 
 
+def test_gpu_overlay_selects_cuda_instead_of_the_cpu_default() -> None:
+    from javes_perception.runtime.config_loader import load_settings
+
+    staging = ROOT / "deploy/staging"
+    overlay = yaml.safe_load((staging / "compose.gpu.yaml").read_text(encoding="utf-8"))
+    worker = overlay["services"]["perception-worker"]
+    device = worker["environment"]["JAVES_PERCEPTION_DEVICE"]
+    config = staging / "perception.nvidia.yaml"
+    assert load_settings(config).device == "cpu"
+    assert load_settings(config, device_override=device).device == "cuda"
+    assert worker["deploy"]["resources"]["reservations"]["devices"][0]["driver"] == "nvidia"
+    with pytest.raises(ValueError, match="JAVES_PERCEPTION_DEVICE"):
+        load_settings(config, device_override="gpu")
+
+
 def test_collector_exports_all_three_signals_to_local_backend() -> None:
     collector = yaml.safe_load(
         (ROOT / "deploy/otel/collector.yaml").read_text(encoding="utf-8")
@@ -121,6 +160,24 @@ def test_collector_exports_all_three_signals_to_local_backend() -> None:
     for pipeline in collector["service"]["pipelines"].values():
         assert "otlp" in pipeline["receivers"]
         assert "otlphttp/backend" in pipeline["exporters"]
+
+
+def test_collector_persists_export_queue_on_a_private_initialized_volume() -> None:
+    collector = yaml.safe_load((ROOT / "deploy/otel/collector.yaml").read_text(encoding="utf-8"))
+    compose = yaml.safe_load((ROOT / "deploy/staging/compose.yaml").read_text(encoding="utf-8"))
+    service = compose["services"]["otel-collector"]
+    queue = collector["exporters"]["otlphttp/backend"]["sending_queue"]
+    storage = queue["storage"]
+    assert storage in collector["service"]["extensions"]
+    assert queue["queue_size"] > 0
+    extension = collector["extensions"][storage]
+    assert extension["fsync"]
+    assert f"otel-queue:{extension['directory']}" in service["volumes"]
+    assert "otel-queue:/otel-queue" in compose["services"]["volume-init"]["volumes"]
+    assert service["depends_on"]["volume-init"]["condition"] == "service_completed_successfully"
+    assert service["user"] == "10001:10001"
+    assert service["networks"] == ["javes-internal"]
+    assert "ports" not in service
 
 
 def test_ci_has_postgres_contention_and_security_gates() -> None:

@@ -20,7 +20,7 @@ export function CaseCommandDialog({ action, caseId, busy, error, close, confirm 
       <label className="check-row"><input type="checkbox" checked={acknowledged} disabled={busy} onChange={(event) => setAcknowledged(event.target.checked)}/>I understand this cannot be undone</label>
     </div>}
     {error && <p className="notice error" role="alert">{error}</p>}
-    <div className="dialog-actions"><button className="secondary" onClick={close}>Cancel</button>
+    <div className="dialog-actions"><button className="secondary" disabled={busy} onClick={close}>Cancel</button>
       <button className={deleting ? 'danger' : 'primary'} disabled={busy || (deleting && !acknowledged)} onClick={() => confirm(action)}>{deleting ? 'Delete case' : 'Confirm'}</button></div>
   </Modal>
 }

@@ -296,6 +296,9 @@ const sightingLabel = (candidate: Candidate, position: number, total: number) =>
   'Open sighting' + (total > 1 ? ' ' + (position + 1) : '') + ' · ' + label(candidate.decision_state)
 
 function RouteSightings({ view, client, onPick }: { view: CaseView; client?: Controls; onPick?: (candidate: Candidate) => void }) {
+  const [clipId, setClipId] = useState<string>()
+  const publishedClips = (view.clips ?? []).filter((clip) => clip.state === 'CONFIRMED' && clip.status === 'READY' && clip.url)
+  const selectedClip = publishedClips.find((clip) => clip.clip_id === clipId)
   const visits = view.best_hypothesis?.visits ?? []
   const alternatives = (view.alternatives ?? []).filter((route) => route.visits.length)
   if (!visits.length && !alternatives.length) return null
@@ -306,6 +309,9 @@ function RouteSightings({ view, client, onPick }: { view: CaseView; client?: Con
       <ol className="ops-timeline">{visits.map((visit, index) => {
         const camera = visit.camera_id ?? visit.camera ?? 'Camera unavailable'
         const sightings = view.candidates.filter((item) => visit.tracklet_ids?.includes(item.tracklet_id))
+        // Clips the operator can already reach through a sighting's evidence are not listed twice.
+        const clips = publishedClips.filter((clip) => clip.tracklet_id && visit.tracklet_ids?.includes(clip.tracklet_id)
+          && !(onPick && sightings.some((candidate) => candidate.candidate_id === clip.candidate_id)))
         return <li key={visit.visit_id ?? visit.id ?? index}>
           <span className="route-step" aria-hidden="true">{index + 1}</span>
           <strong>{camera}</strong>
@@ -316,6 +322,9 @@ function RouteSightings({ view, client, onPick }: { view: CaseView; client?: Con
             aria-label={sightingLabel(candidate, position, sightings.length) + ', ' + camera + ', route step ' + (index + 1)}>
             <QueueThumbnail client={client} path={candidate.thumbnail_refs?.[0]}/>
             <span>{sightingLabel(candidate, position, sightings.length)}<small>Photos and video</small></span><ChevronRight size={16}/></button>)}
+          {client && clips.map((clip, position) => <button type="button" className="link-button" key={clip.clip_id}
+            aria-label={`Play clip ${position + 1} for sighting ${index + 1}, ${camera}`}
+            onClick={() => setClipId(clip.clip_id)}>Play clip{clips.length > 1 ? ` ${position + 1}` : ''}</button>)}
         </li>
       })}</ol>
     </>}
@@ -325,6 +334,9 @@ function RouteSightings({ view, client, onPick }: { view: CaseView; client?: Con
         {route.visits.map((visit) => visit.camera_id ?? visit.camera ?? 'Unknown camera').join(' → ')}
       </li>)}</ol>
     </details>}
+    {client && selectedClip?.url && <Modal title={`${selectedClip.camera_id ?? 'Camera'} sighting clip`} close={() => setClipId(undefined)}>
+      <VideoPlayback client={client} path={selectedClip.url} title="Sighting clip"/>
+    </Modal>}
   </div>
 }
 
@@ -430,7 +442,7 @@ export function ReviewQueue({ view, client, onPick }: {
           <QueueThumbnail client={client} path={candidate.thumbnail_refs?.[0]}/>
           <span className="candidate-copy"><strong>{candidate.camera_id ?? 'Unknown camera'}</strong>
             <small>{dateTime(candidate.t_start)}</small>
-            <small>{pendingReview(candidate) ? 'Pending' : label(candidate.decision_state)} · {clipStateLabel(candidate.clip_state)}</small>
+            <small>{pendingReview(candidate) ? (candidate.flags?.includes('EARLY_REVIEW') ? 'Review suggested' : 'Pending') : label(candidate.decision_state)} · {clipStateLabel(candidate.clip_state)}</small>
             {needsConfirmation && <span className="signal">Needs confirmation</span>}
             {longGap && <span className="signal">Long gap</span>}
           </span>
@@ -497,9 +509,10 @@ export function CandidateDialog({ candidate, view, reference, clip, client, clos
   const { longGap, needsConfirmation } = candidateSignals(view, candidate)
   return <Modal title="Candidate review" className="review-dialog" close={close}>
     <EvidenceComparison key={candidate.candidate_id} client={client} reference={reference} crops={candidate.thumbnail_refs ?? []}/>
-    {(longGap || needsConfirmation) && <div className="notice candidate-gap">
+    {(longGap || needsConfirmation) && <div className="notice candidate-gap" role="status">
       <CircleAlert size={18} aria-hidden="true"/>
       <div><strong>{longGap ? 'Long gap before this sighting' : 'Confirmation required'}</strong>
+        {longGap && <p>Compare the reference photo and clip before confirming the match.</p>}
         {needsConfirmation && <p>Routing will not use this sighting in the main route until an operator confirms it.</p>}</div>
     </div>}
     <dl className="candidate-details">

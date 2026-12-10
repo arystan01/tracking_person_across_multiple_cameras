@@ -6,6 +6,7 @@ import hashlib
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Literal
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHash, VerifyMismatchError
@@ -43,7 +44,7 @@ class Actor:
 @dataclass(frozen=True)
 class LoginResult:
     access_token: str
-    token_type: str
+    token_type: Literal["bearer"]
     expires_at: datetime
     actor: Actor
 
@@ -188,7 +189,7 @@ class AuthService:
         if user.locked_until is not None and user.locked_until > now:
             raise AuthenticationError("account is temporarily locked")
         try:
-            valid = self.password_hasher.verify(user.password_hash, password)
+            valid: bool = self.password_hasher.verify(user.password_hash, password)
         except (VerifyMismatchError, InvalidHash):
             valid = False
         if not valid:
@@ -273,7 +274,7 @@ class AuthService:
         self._validate_password(new_password)
         user = self.repository.get_user(actor.user_id)
         try:
-            valid = self.password_hasher.verify(user.password_hash, current_password)
+            valid: bool = self.password_hasher.verify(user.password_hash, current_password)
         except (VerifyMismatchError, InvalidHash):
             valid = False
         if not valid:

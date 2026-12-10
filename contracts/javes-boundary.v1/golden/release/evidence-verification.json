@@ -5,6 +5,8 @@
       "computed_size_bytes": 123,
       "declared_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "declared_size_bytes": 123,
+      "deletion_max_s": null,
+      "deletion_sample_count": null,
       "failure_code": null,
       "media_type": "application/json",
       "name": "fast-python-3.13",

@@ -26,8 +26,12 @@ class NvidiaArchiveRegistry:
         manifest_path: str | Path | None = None,
         *,
         verify: bool = False,
+        object_root: str | Path | None = None,
     ) -> None:
         self.root = Path(root).resolve(strict=True)
+        self.object_key_prefix = self.root.relative_to(
+            Path(object_root).resolve(strict=True) if object_root is not None else self.root
+        )
         candidate = (
             Path(manifest_path)
             if manifest_path is not None
@@ -40,6 +44,7 @@ class NvidiaArchiveRegistry:
         self.manifest_path = candidate
         raw = json.loads(candidate.read_text(encoding="utf-8"))
         self.manifest = NvidiaArchiveManifest.model_validate(raw)
+        self.site_id = self.manifest.dataset.lower()
         self.manifest_checksum = hashlib.sha256(
             self.manifest.model_dump_json(by_alias=True).encode("utf-8")
         ).hexdigest()
@@ -99,14 +104,16 @@ class NvidiaArchiveRegistry:
         return start, end
 
     def segment(self, request: VideoSegmentRequest) -> VideoSegmentResult:
+        if request.site_id is not None and request.site_id != self.site_id:
+            return self._unavailable(request, "SITE_UNKNOWN")
         camera = self.manifest.cameras.get(request.camera_id)
         if camera is None:
             return self._unavailable(request, "CAMERA_UNKNOWN")
         self._source_path(request.camera_id)
         requested_end = (
-            max(self._coverage_bounds(camera, item)[1] for item in camera.coverage)
-            if request.t_to == "OPEN"
-            else request.t_to
+            request.t_to
+            if isinstance(request.t_to, datetime)
+            else max(self._coverage_bounds(camera, item)[1] for item in camera.coverage)
         )
         requested_seconds = max(
             (requested_end - request.t_from).total_seconds(), 0.0
@@ -138,7 +145,7 @@ class NvidiaArchiveRegistry:
             covered_from - source_window_from
         ).total_seconds()
         archive_id = (
-            f"nvidia-mtmc-12cam:{self.manifest.version}:{request.camera_id}"
+            f"{self.site_id}:{self.manifest.version}:{request.camera_id}"
         )
         return VideoSegmentResult(
             request_id=request.request_id,
@@ -151,7 +158,7 @@ class NvidiaArchiveRegistry:
             coverage_ratio=round(ratio, 12),
             source_ref=ArtifactRef(
                 archive_id=archive_id,
-                object_key=camera.relative_path,
+                object_key=(self.object_key_prefix / camera.relative_path).as_posix(),
                 sha256=camera.sha256,
             ),
             source_offset_s=round(source_offset_s, 9),
@@ -187,7 +194,7 @@ class NvidiaArchiveRegistry:
                 {
                     "camera_id": camera_id,
                     "archive_id": (
-                        f"nvidia-mtmc-12cam:{self.manifest.version}:{camera_id}"
+                        f"{self.site_id}:{self.manifest.version}:{camera_id}"
                     ),
                     "sha256": item.sha256,
                     "size_bytes": item.size_bytes,

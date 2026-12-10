@@ -33,14 +33,17 @@ def main() -> None:
         trusted_proxies=settings.trusted_proxy_cidrs,
         cors_origins=settings.cors_origins,
         allowed_site_versions=[
-            tuple(item.split("@", 1)) for item in settings.allowed_site_versions
+            (site, version)
+            for site, _, version in (
+                item.partition("@") for item in settings.allowed_site_versions
+            )
         ],
         rotation_status=lambda: rotation_status(settings),
     )
     import uvicorn
 
     try:
-        uvicorn.run(app, host=args.host, port=args.port)
+        uvicorn.run(app, host=args.host, port=args.port, access_log=False)
     finally:
         shutdown_telemetry()
 

@@ -1,15 +1,54 @@
 """Durable historical-search frontier helpers."""
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import datetime, timedelta
 
 from javes_contracts import (
     Hypothesis,
     ProbeRequest,
+    ProbeResult,
     SearchFrontier,
     SearchState,
 )
 from .params import RoutingParams
+
+
+def collect_finite_probe_results(
+    state: SearchState, results: list[ProbeResult], *, flush: bool = False
+) -> list[ProbeResult]:
+    """Apply cameras dispatched over one finite interval as a single beam update."""
+    available = [*state.deferred_finite_results, *results]
+    state.deferred_finite_results = []
+    if flush or not available:
+        return available
+
+    by_window: dict[tuple[datetime, datetime], set[str]] = defaultdict(set)
+    for probe in state.pending_probes:
+        if probe.t_to is not None and probe.reason != "MANUAL_SIGHTING":
+            by_window[(probe.t_from, probe.t_to)].add(probe.probe_id)
+    batches = {
+        probe_id: batch
+        for batch in by_window.values()
+        if len(batch) > 1
+        for probe_id in batch
+    }
+
+    # Finite jobs accept one terminal result. Ignore redelivery of a result
+    # still buffered while the remaining cameras complete or time out.
+    ready: list[ProbeResult] = []
+    batched: dict[str, ProbeResult] = {}
+    for result in available:
+        if result.probe_id in batches:
+            batched.setdefault(result.probe_id, result)
+        else:
+            ready.append(result)
+    for probe_id, result in sorted(batched.items()):
+        if batches[probe_id].issubset(batched):
+            ready.append(result)
+        else:
+            state.deferred_finite_results.append(result)
+    return ready
 
 
 def latest_observed_at(hypotheses: list[Hypothesis]) -> datetime | None:
@@ -17,6 +56,7 @@ def latest_observed_at(hypotheses: list[Hypothesis]) -> datetime | None:
         visit.t_out
         for hypothesis in hypotheses
         for visit in hypothesis.visits
+        if visit.source != "MANUAL"
     ]
     return max(observations, default=None)
 

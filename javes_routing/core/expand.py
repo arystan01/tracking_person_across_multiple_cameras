@@ -16,7 +16,7 @@ from javes_contracts import (
     SiteGraph,
 )
 from .params import RoutingParams
-from .positioning import reachable_area
+from .positioning import hypothesis_rank, reachable_area
 from .timemodel import arrival_mass
 from .update import _scale_edge
 
@@ -133,6 +133,11 @@ def _covered(
             window.status == ProbeStatus.DONE
             and window.coverage_ratio < 1.0
         ):
+            # A partial result is not negative evidence for a contained
+            # window. The exact attempt is terminal, and Main will not
+            # dispatch the same physical request a second time.
+            if (window.t_from, window.t_to) == (t_from, t_to):
+                return True
             continue
         if window.t_from <= t_from and (window.t_to is None or (t_to is not None and window.t_to >= t_to)):
             return True
@@ -274,7 +279,7 @@ def expand_hypotheses(
 ) -> tuple[list[ProbeRequest], list[Ambiguity]]:
     alive = sorted(
         (item for item in state.hypotheses if item.status == HypothesisStatus.ALIVE),
-        key=lambda item: (-item.score, item.id),
+        key=hypothesis_rank,
     )
     weights = _softmax([item.score for item in alive])
     probes: list[ProbeRequest] = []
@@ -288,7 +293,7 @@ def expand_hypotheses(
             visit.source == "LAST_KNOWN"
             and not visit.tracklet_ids
             and camera is not None
-            and camera.overlap_camera_ids
+            and (camera.overlap_camera_ids or params.probe_anchor_without_overlap)
         ):
             anchor_to = min(
                 visit.t_out + timedelta(seconds=params.anchor_probe_window_s),
@@ -308,7 +313,7 @@ def expand_hypotheses(
                         camera_id,
                         visit.t_in,
                         anchor_to,
-                        weight * params.live_current_priority,
+                        weight * (params.live_current_priority if camera_id == visit.camera else 1.0),
                         "ANCHOR_EVIDENCE",
                         [hypothesis.id],
                     )

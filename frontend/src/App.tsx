@@ -65,7 +65,7 @@ function NewCase({ close, client, sites, demo, created }: {
   const upload = useRef<{ src: string; edits: string; file: File }>(undefined)
   const site = sites.find((item) => item.site_id + '@' + item.site_version === siteKey)
   const locations = Object.fromEntries([
-    ...(site?.cameras ?? []).map((item) => [item.camera_id, item.camera_id + ' · ' + item.display_name]),
+    ...(site?.cameras ?? []).map((item) => [item.camera_id, item.display_name === item.camera_id ? item.camera_id : item.camera_id + ' · ' + item.display_name]),
     ...(site?.zones ?? []).map((zone) => ['zone:' + zone, 'Zone · ' + zone]),
   ])
 
@@ -78,7 +78,8 @@ function NewCase({ close, client, sites, demo, created }: {
         <option value="ADULT">Adult</option><option value="CHILD">Child</option><option value="ELDERLY">Elderly</option>
       </select></label>
     </div>
-    <CaseIntake locations={locations} period={demo && { start: demo.starts_at, end: demo.ends_at }} submit={async ({ title, camera, known, end, photo }) => {
+    <CaseIntake locations={locations} locationKey={siteKey}
+      period={site?.recording_window ?? (demo && { start: demo.starts_at, end: demo.ends_at })} submit={async ({ title, camera, known, end, photo }) => {
       if (!photo || !site) return
       setBusy(true)
       try {
@@ -240,7 +241,7 @@ function ConnectedWorkspace({ demo, user, client, signOut, expiresAt }: { demo?:
   }, [client, caseId, screen, canRead, refresh, lifecycle])
 
   function openCase(id: string) {
-    if (caseId !== id) { setView(undefined); setDetail(undefined) }
+    if (caseId !== id) { setView(undefined); setDetail(undefined); setPicked(undefined) }
     setCaseId(id); setConnectionError(''); setStatus(''); setScreen('monitoring')
   }
 
@@ -373,7 +374,8 @@ function ConnectedWorkspace({ demo, user, client, signOut, expiresAt }: { demo?:
               busy={busy} requestExport={actions.includes('EXPORT') ? () => openDialog('EXPORT') : undefined}/>
             <ReviewQueue key={'queue-' + active.case_id} view={active} client={client} onPick={pickCandidate}/>
           </div>
-          {detail && <CaseDetails key={'details-' + active.case_id} client={client} detail={detail} title={caseName(detail)}/>}
+          {detail?.case_id === active.case_id && <CaseDetails key={'details-' + active.case_id} client={client} detail={detail} title={caseName(detail)}
+            siteName={sites.find((site) => site.site_id === detail.site_id && site.site_version === detail.site_version)?.display_name}/>}
           <CaseProgress view={active}/>
           <CaseGovernance key={'governance-' + active.case_id} client={client} view={active} detail={detail} canReview={canReview} refreshKey={refresh}
             canLegalHold={allowed(user, 'case.legal_hold.manage')} onView={acceptView}
@@ -409,7 +411,7 @@ function ConnectedWorkspace({ demo, user, client, signOut, expiresAt }: { demo?:
     {active && dialog === 'report' && <CaseReport client={client} view={active} detail={detail} target={selected && caseName(selected)}
       notes={reportNotes[active.case_id] ?? ''} setNotes={(notes) => setReportNotes((previous) => ({ ...previous, [active.case_id]: notes }))}
       canReadDecisions={allowed(user, 'case.review')} close={() => openDialog(undefined)}/>}
-    {active && dialog && dialog in commandLabels && <CaseCommandDialog action={dialog as Command} caseId={active.case_id}
+    {active && dialog && dialog in commandLabels && <CaseCommandDialog key={active.case_id + dialog} action={dialog as Command} caseId={active.case_id}
       busy={busy} error={actionError} close={() => openDialog(undefined)} confirm={(action) => void command(action)}/>}
     {active && pickedCandidate && <CandidateDialog candidate={pickedCandidate} view={active} reference={detail?.reference_preview_url} client={client}
       clip={active.clips?.find((clip) => clip.clip_id === pickedCandidate.clip_id || clip.candidate_id === pickedCandidate.candidate_id)}

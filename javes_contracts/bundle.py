@@ -130,9 +130,9 @@ def check_baseline(baseline: str | Path) -> list[str]:
         if fixture is None:
             issues.append(f"golden fixture removed: {relative}")
             continue
-        model, _ = fixture
+        fixture_model, _ = fixture
         try:
-            model.model_validate_json(old_path.read_text(encoding="utf-8"))
+            fixture_model.model_validate_json(old_path.read_text(encoding="utf-8"))
         except (ValidationError, ValueError) as exc:
             issues.append(f"golden/{relative}: no longer validates: {exc}")
     return issues

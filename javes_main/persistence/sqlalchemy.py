@@ -10,7 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from typing import Iterator
+from typing import Iterator, cast
 
 from sqlalchemy import (
     JSON,
@@ -21,12 +21,13 @@ from sqlalchemy import (
     and_,
     create_engine,
     delete,
+    func,
     or_,
     select,
     text,
     update,
 )
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import CursorResult, Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -340,7 +341,8 @@ class SqlAlchemyRepository:
             )
         )
         with self._write_session() as session:
-            result = session.execute(statement)
+            # Single UPDATE without returned rows uses the DBAPI cursor result.
+            result = cast(CursorResult, session.execute(statement))
             if result.rowcount != 1:
                 exists = session.get(CaseRow, case.request.case_id)
                 if exists is None:
@@ -381,9 +383,12 @@ class SqlAlchemyRepository:
             except IntegrityError as exc:
                 raise ValueError("job id or dedupe key already exists") from exc
 
-    def get_job(self, job_id: str) -> JobRecord:
+    def get_job(self, job_id: str, *, for_update: bool = False) -> JobRecord:
         with self._read_session() as session:
-            row = session.get(JobRow, job_id)
+            row = session.get(
+                JobRow, job_id, with_for_update=for_update or None,
+                populate_existing=for_update,
+            )
             if row is None:
                 raise KeyError(f"unknown job {job_id!r}")
             return JobRecord.model_validate(row.payload)
@@ -428,7 +433,8 @@ class SqlAlchemyRepository:
         candidates = select(JobRow.job_id).where(JobRow.state == JobState.PENDING.value)
         if case_id is not None:
             candidates = candidates.where(JobRow.case_id == case_id)
-        candidates = candidates.order_by(JobRow.created_at, JobRow.job_id).limit(limit)
+        priority = func.coalesce(JobRow.payload["payload"]["probe"]["priority"].as_float(), 1.0)
+        candidates = candidates.order_by(JobRow.created_at, priority.desc(), JobRow.job_id).limit(limit)
         if self.engine.dialect.name == "postgresql":
             candidates = candidates.with_for_update(skip_locked=True)
 
@@ -450,7 +456,7 @@ class SqlAlchemyRepository:
                         updated_at=now,
                     )
                 )
-                result = session.execute(statement)
+                result = cast(CursorResult, session.execute(statement))
                 if result.rowcount != 1:
                     continue
                 row = session.get(JobRow, job_id)
@@ -478,6 +484,8 @@ class SqlAlchemyRepository:
             )
             .order_by(JobRow.created_at, JobRow.job_id)
         )
+        if self.engine.dialect.name == "postgresql":
+            statement = statement.with_for_update(skip_locked=True)
         reclaimed: list[JobRecord] = []
         with self._write_session() as session:
             for row in session.scalars(statement).all():
@@ -885,7 +893,7 @@ class SqlAlchemyRepository:
         claimed: list[OutboxRecord] = []
         with self._write_session() as session:
             for message_id in list(session.scalars(candidates).all()):
-                result = session.execute(
+                statement = (
                     update(OutboxRow)
                     .where(
                         OutboxRow.message_id == message_id,
@@ -899,6 +907,7 @@ class SqlAlchemyRepository:
                         updated_at=now,
                     )
                 )
+                result = cast(CursorResult, session.execute(statement))
                 if result.rowcount != 1:
                     continue
                 row = session.get(OutboxRow, message_id)
@@ -1117,7 +1126,7 @@ class SqlAlchemyRepository:
         claimed: list[RoutingTriggerRecord] = []
         with self._write_session() as session:
             for trigger_id in list(session.scalars(candidates).all()):
-                result = session.execute(
+                statement = (
                     update(RoutingTriggerRow)
                     .where(
                         RoutingTriggerRow.trigger_id == trigger_id,
@@ -1131,6 +1140,7 @@ class SqlAlchemyRepository:
                         updated_at=now,
                     )
                 )
+                result = cast(CursorResult, session.execute(statement))
                 if result.rowcount != 1:
                     continue
                 row = session.get(RoutingTriggerRow, trigger_id)
@@ -1279,23 +1289,23 @@ class SqlAlchemyRepository:
                     deep=True,
                 )
                 row.payload = job.model_dump(mode="json")
-            for row in session.scalars(
+            for probe_row in session.scalars(
                 select(ProbeResultRow).where(ProbeResultRow.case_id == case_id)
             ).all():
-                record = ProbeResultRecord.model_validate(row.payload)
-                record = record.model_copy(
+                probe_record = ProbeResultRecord.model_validate(probe_row.payload)
+                probe_record = probe_record.model_copy(
                     update={
-                        "result": record.result.model_copy(
+                        "result": probe_record.result.model_copy(
                             update={"tracklets": [], "candidates": []}, deep=True
                         )
                     },
                     deep=True,
                 )
-                row.payload = record.model_dump(mode="json")
-            for row in session.scalars(
+                probe_row.payload = probe_record.model_dump(mode="json")
+            for trigger_row in session.scalars(
                 select(RoutingTriggerRow).where(RoutingTriggerRow.case_id == case_id)
             ).all():
-                current = RoutingTriggerRecord.model_validate(row.payload)
+                current = RoutingTriggerRecord.model_validate(trigger_row.payload)
                 trigger = current.model_copy(
                     update={
                         "probe_results": [],
@@ -1303,17 +1313,17 @@ class SqlAlchemyRepository:
                     },
                     deep=True,
                 )
-                row.payload = trigger.model_dump(mode="json")
-            for row in session.scalars(
+                trigger_row.payload = trigger.model_dump(mode="json")
+            for data_row in session.scalars(
                 select(CaseDataRow).where(CaseDataRow.case_id == case_id)
             ).all():
-                record = CaseDataRecord.model_validate(row.payload)
+                record = CaseDataRecord.model_validate(data_row.payload)
                 temporary_artifact = record.kind.value == "ARTIFACT" and (
                     record.payload.get("kind") == "HOLD_CLIP"
                     or record.payload.get("state") == "RELEASED"
                 )
                 if record.kind.value in temporary_kinds or temporary_artifact:
-                    row.payload = record.model_copy(
+                    data_row.payload = record.model_copy(
                         update={"payload": {"redacted": True}}, deep=True
                     ).model_dump(mode="json")
             statement = select(OutboxRow).where(OutboxRow.case_id == case_id)
@@ -1321,11 +1331,11 @@ class SqlAlchemyRepository:
                 statement = statement.where(
                     OutboxRow.message_id != preserve_outbox_message_id
                 )
-            for row in session.scalars(statement).all():
-                message = OutboxRecord.model_validate(row.payload).model_copy(
+            for outbox_row in session.scalars(statement).all():
+                message = OutboxRecord.model_validate(outbox_row.payload).model_copy(
                     update={"payload": {"redacted": True}}, deep=True
                 )
-                row.payload = message.model_dump(mode="json")
-            for row in session.scalars(select(IdempotencyRow)).all():
-                if row.response.get("case_id") == case_id:
-                    row.response = {"case_id": case_id, "redacted": True}
+                outbox_row.payload = message.model_dump(mode="json")
+            for idempotency_row in session.scalars(select(IdempotencyRow)).all():
+                if idempotency_row.response.get("case_id") == case_id:
+                    idempotency_row.response = {"case_id": case_id, "redacted": True}

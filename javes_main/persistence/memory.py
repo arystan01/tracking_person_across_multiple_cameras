@@ -50,43 +50,34 @@ class InMemoryRepository:
     @contextmanager
     def transaction(self):
         with self._lock:
-            snapshots = {
-                "cases": copy.deepcopy(self._cases),
-                "jobs": copy.deepcopy(self._jobs),
-                "job_dedupe": copy.deepcopy(self._job_dedupe),
-                "events": copy.deepcopy(self._events),
-                "idempotency": copy.deepcopy(self._idempotency),
-                "users": copy.deepcopy(self._users),
-                "usernames": copy.deepcopy(self._usernames),
-                "sessions": copy.deepcopy(self._sessions),
-                "outbox": copy.deepcopy(self._outbox),
-                "outbox_dedupe": copy.deepcopy(self._outbox_dedupe),
-                "probe_results": copy.deepcopy(self._probe_results),
-                "case_data": copy.deepcopy(self._case_data),
-                "routing_triggers": copy.deepcopy(self._routing_triggers),
-                "routing_trigger_dedupe": copy.deepcopy(self._routing_trigger_dedupe),
-                "reference_uploads": copy.deepcopy(self._reference_uploads),
-                "reference_upload_keys": copy.deepcopy(self._reference_upload_keys),
-            }
+            snapshots = (
+                copy.deepcopy(self._cases),
+                copy.deepcopy(self._jobs),
+                copy.deepcopy(self._job_dedupe),
+                copy.deepcopy(self._events),
+                copy.deepcopy(self._idempotency),
+                copy.deepcopy(self._users),
+                copy.deepcopy(self._usernames),
+                copy.deepcopy(self._sessions),
+                copy.deepcopy(self._outbox),
+                copy.deepcopy(self._outbox_dedupe),
+                copy.deepcopy(self._probe_results),
+                copy.deepcopy(self._case_data),
+                copy.deepcopy(self._routing_triggers),
+                copy.deepcopy(self._routing_trigger_dedupe),
+                copy.deepcopy(self._reference_uploads),
+                copy.deepcopy(self._reference_upload_keys),
+            )
             try:
                 yield self
             except Exception:
-                self._cases = snapshots["cases"]
-                self._jobs = snapshots["jobs"]
-                self._job_dedupe = snapshots["job_dedupe"]
-                self._events = snapshots["events"]
-                self._idempotency = snapshots["idempotency"]
-                self._users = snapshots["users"]
-                self._usernames = snapshots["usernames"]
-                self._sessions = snapshots["sessions"]
-                self._outbox = snapshots["outbox"]
-                self._outbox_dedupe = snapshots["outbox_dedupe"]
-                self._probe_results = snapshots["probe_results"]
-                self._case_data = snapshots["case_data"]
-                self._routing_triggers = snapshots["routing_triggers"]
-                self._routing_trigger_dedupe = snapshots["routing_trigger_dedupe"]
-                self._reference_uploads = snapshots["reference_uploads"]
-                self._reference_upload_keys = snapshots["reference_upload_keys"]
+                (
+                    self._cases, self._jobs, self._job_dedupe, self._events,
+                    self._idempotency, self._users, self._usernames, self._sessions,
+                    self._outbox, self._outbox_dedupe, self._probe_results, self._case_data,
+                    self._routing_triggers, self._routing_trigger_dedupe,
+                    self._reference_uploads, self._reference_upload_keys,
+                ) = snapshots
                 raise
 
     def add(self, case: CaseRecord) -> None:
@@ -132,8 +123,8 @@ class InMemoryRepository:
         with self._lock:
             previous_id = self._job_dedupe.get(job.dedupe_key)
             if previous_id is not None:
-                previous = self._jobs[previous_id]
-                if previous.payload != job.payload:
+                existing = self._jobs[previous_id]
+                if existing.payload != job.payload:
                     raise ValueError("job dedupe key reused with different payload")
                 return
             previous = self._jobs.get(job.job_id)
@@ -142,7 +133,7 @@ class InMemoryRepository:
             self._jobs[job.job_id] = job.model_copy(deep=True)
             self._job_dedupe[job.dedupe_key] = job.job_id
 
-    def get_job(self, job_id: str) -> JobRecord:
+    def get_job(self, job_id: str, *, for_update: bool = False) -> JobRecord:
         with self._lock:
             try:
                 return self._jobs[job_id].model_copy(deep=True)
@@ -186,7 +177,7 @@ class InMemoryRepository:
                     if job.state == JobState.PENDING
                     and (case_id is None or job.case_id == case_id)
                 ),
-                key=lambda item: (item.created_at, item.job_id),
+                key=lambda item: (item.created_at, -item.payload.probe.priority, item.job_id),
             )[:limit]
             claimed: list[JobRecord] = []
             for job in pending:
@@ -702,9 +693,9 @@ class InMemoryRepository:
         """Keep immutable record identity/timing while removing temp payloads."""
 
         with self._lock:
-            for key, record in list(self._case_data.items()):
+            for case_data_key, record in list(self._case_data.items()):
                 if record.case_id == case_id and record.kind.value in kinds:
-                    self._case_data[key] = record.model_copy(
+                    self._case_data[case_data_key] = record.model_copy(
                         update={"payload": {"redacted": True}}, deep=True
                     )
 

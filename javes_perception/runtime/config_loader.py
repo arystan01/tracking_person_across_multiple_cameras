@@ -8,9 +8,13 @@ import yaml
 from ..core.config import PerceptionSettings
 
 
-def load_settings(path: str | Path) -> PerceptionSettings:
+def load_settings(path: str | Path, *, device_override: str | None = None) -> PerceptionSettings:
     path = Path(path)
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if device_override is not None:
+        if device_override not in {"auto", "cpu", "cuda", "mps"}:
+            raise ValueError("JAVES_PERCEPTION_DEVICE must be auto, cpu, cuda or mps")
+        data["device"] = device_override
     settings = PerceptionSettings.model_validate(data)
     base = path.parent
     for camera in settings.cameras.values():

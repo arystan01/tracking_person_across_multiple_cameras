@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import math
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
+
+if TYPE_CHECKING:
+    from ultralytics.engine.results import Boxes
+    from ultralytics.trackers.byte_tracker import BYTETracker
 
 
 def byte_track_buffer_frames(sample_fps: float, lost_buffer_s: float) -> int:
@@ -61,7 +66,7 @@ class YoloByteTrack:
         self.device = device
         self.conf = conf
         self.imgsz = imgsz
-        self._tracker = None
+        self._tracker: BYTETracker | None = None
 
     def reset(self) -> None:
         from ultralytics.trackers.byte_tracker import BYTETracker
@@ -69,27 +74,32 @@ class YoloByteTrack:
         self._tracker = BYTETracker(self.tracker_args)
 
     def detect(self, frame: np.ndarray) -> list[tuple[tuple[float, float, float, float], float]]:
-        result = self.model.predict(
-            frame, classes=[0], conf=0.25, device=self.device, imgsz=self.imgsz, verbose=False
-        )[0]
-        boxes = result.boxes
+        boxes = self._detect_boxes(frame, 0.25)
         return [
-            (tuple(float(v) for v in xyxy), float(conf))
-            for xyxy, conf in zip(boxes.xyxy.tolist(), boxes.conf.tolist())
+            ((float(x1), float(y1), float(x2), float(y2)), float(conf))
+            for (x1, y1, x2, y2), conf in zip(boxes.xyxy.tolist(), boxes.conf.tolist())
         ]
+
+    def _detect_boxes(self, frame: np.ndarray, confidence: float) -> Boxes:
+        from ultralytics.engine.results import Results
+
+        predictions = self.model.predict(
+            frame,
+            classes=[0],
+            conf=confidence,
+            device=self.device,
+            imgsz=self.imgsz,
+            verbose=False,
+        )
+        result = next(iter(predictions), None)
+        if not isinstance(result, Results) or result.boxes is None:
+            raise ValueError("person detector did not return detection boxes")
+        return result.boxes
 
     def track(self, frame: np.ndarray) -> list[tuple[int, tuple[float, float, float, float], float]]:
         if self._tracker is None:
             self.reset()
-        result = self.model.predict(
-            frame,
-            classes=[0],
-            conf=self.conf,
-            device=self.device,
-            imgsz=self.imgsz,
-            verbose=False,
-        )[0]
-        boxes = result.boxes
+        boxes = self._detect_boxes(frame, self.conf)
         assert self._tracker is not None
         tracked = self._tracker.update(boxes.cpu().numpy(), frame)
         if tracked.size == 0:
@@ -97,7 +107,7 @@ class YoloByteTrack:
         return [
             (
                 int(row[4]),
-                tuple(float(value) for value in row[:4]),
+                (float(row[0]), float(row[1]), float(row[2]), float(row[3])),
                 float(row[5]),
             )
             for row in np.atleast_2d(tracked)

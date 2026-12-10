@@ -33,6 +33,32 @@
       "title": "Declared Size Bytes",
       "type": "integer"
     },
+    "deletion_max_s": {
+      "anyOf": [
+        {
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Deletion Max S"
+    },
+    "deletion_sample_count": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Deletion Sample Count"
+    },
     "failure_code": {
       "anyOf": [
         {

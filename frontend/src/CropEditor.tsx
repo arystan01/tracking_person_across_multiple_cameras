@@ -18,7 +18,7 @@ export function CropEditor({ crop, change, disabled, children }: {
     return { x: (event.clientX - box.left) / box.width * 100, y: (event.clientY - box.top) / box.height * 100 }
   }
   function start(event: PointerEvent<HTMLDivElement>) {
-    if (disabled || event.button !== 0) return
+    if (disabled || event.button !== 0 || !frame.current?.clientWidth || !frame.current.clientHeight) return
     const from = point(event)
     const corner = (event.target as HTMLElement).dataset.corner as DragMode | undefined
     const inside = from.x > left && from.x < right && from.y > top && from.y < bottom

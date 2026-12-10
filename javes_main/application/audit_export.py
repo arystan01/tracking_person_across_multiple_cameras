@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, TypedDict
 
 from javes_contracts import AuditExportManifest, AuditExportRequest
 from javes_main.domain import AuditEvent
@@ -17,6 +17,12 @@ _SENSITIVE_KEY = re.compile(
     r"(?:authorization|cookie|password|secret|token|credential|api[_-]?key|lease|embedding|reference_image|object_key|artifact_ref|stream_ref|path)",
     re.IGNORECASE,
 )
+
+
+class _AuditExportPageState(TypedDict):
+    row_count: int
+    first_event_id: str | None
+    last_event_id: str | None
 
 
 def _redact(value: Any, *, key: str | None = None) -> Any:
@@ -65,7 +71,7 @@ class AuditExportService:
         }
 
     def _event_chunks(
-        self, request: AuditExportRequest, state: dict[str, Any]
+        self, request: AuditExportRequest, state: _AuditExportPageState
     ) -> Iterator[bytes]:
         after = None
         while True:
@@ -131,7 +137,9 @@ class AuditExportService:
                     )
                 data, _ = self.artifacts.get(manifest_key)
                 return AuditExportManifest.model_validate_json(data)
-            state = {"row_count": 0, "first_event_id": None, "last_event_id": None}
+            state: _AuditExportPageState = {
+                "row_count": 0, "first_event_id": None, "last_event_id": None,
+            }
             _, size, digest = self.artifacts.put_stream(
                 events_key,
                 self._event_chunks(effective, state),

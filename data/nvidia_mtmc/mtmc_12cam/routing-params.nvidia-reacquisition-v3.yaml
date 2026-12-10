@@ -1,0 +1,8 @@
+version: nvidia-reacquisition-params-v3
+K: 4
+B: 5
+max_walk_snap_m: 3
+reachable_time_step_s: 0.5
+reachable_method_version: relative-timegraph-v1
+probe_anchor_without_overlap: true
+review_same_camera_reacquisition: true

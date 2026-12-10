@@ -23,6 +23,7 @@ from javes_contracts import (
     SearchState,
     StepResult,
 )
+from javes_contracts.boundary import RetentionAction
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -110,6 +111,7 @@ class CaseDataKind(str, Enum):
     CANDIDATE = "CANDIDATE"
     OPERATOR_DECISION = "OPERATOR_DECISION"
     OPERATOR_DECISION_REVOCATION = "OPERATOR_DECISION_REVOCATION"
+    MANUAL_SIGHTING = "MANUAL_SIGHTING"
     LEGAL_HOLD = "LEGAL_HOLD"
     LEGAL_HOLD_RELEASE = "LEGAL_HOLD_RELEASE"
     ARTIFACT = "ARTIFACT"
@@ -355,7 +357,7 @@ class CaseRecord(DomainModel):
     content_redacted: bool = False
     replay_capability: str = "INCOMPLETE"
     legal_holds: dict[str, LegalHoldRecord] = Field(default_factory=dict)
-    pending_retention_action: str | None = None
+    pending_retention_action: RetentionAction | None = None
 
     @field_validator(
         "created_at",

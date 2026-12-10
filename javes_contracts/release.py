@@ -6,7 +6,7 @@ from enum import Enum
 from pathlib import PurePosixPath
 from typing import Literal
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from .routing import ContractModel
 
@@ -188,6 +188,29 @@ class LegacyNvidiaReleaseEvidence(ContractModel):
     release_version: str
 
 
+class DeletionTimingSample(ContractModel):
+    receipt_sha256: str = Field(pattern=SHA256_PATTERN)
+    accepted_at: AwareDatetime
+    bytes_absent_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _time_order(self) -> DeletionTimingSample:
+        if self.bytes_absent_at < self.accepted_at:
+            raise ValueError("bytes absence must be verified after accepting the task")
+        return self
+
+
+class DeletionTimingEvidence(ContractModel):
+    schema_version: Literal["javes-deletion-timing.v1"] = "javes-deletion-timing.v1"
+    samples: list[DeletionTimingSample] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_receipts(self) -> DeletionTimingEvidence:
+        if len({sample.receipt_sha256 for sample in self.samples}) != len(self.samples):
+            raise ValueError("deletion samples require distinct receipts")
+        return self
+
+
 class VerifiedEvidenceFile(ContractModel):
     name: str
     path: str
@@ -199,6 +222,8 @@ class VerifiedEvidenceFile(ContractModel):
     schema_valid: bool | None = None
     passed: bool
     failure_code: str | None = None
+    deletion_sample_count: int | None = Field(default=None, ge=1)
+    deletion_max_s: float | None = Field(default=None, ge=0.0)
 
 
 class EvidenceBundleVerification(ContractModel):

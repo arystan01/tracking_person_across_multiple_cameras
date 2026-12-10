@@ -11,11 +11,13 @@ from javes_contracts import (
     CameraDef,
     CaseInfo,
     Candidate,
+    GroundPosition,
     Hypothesis,
     HypothesisStatus,
     MapDef,
     MapFloor,
     MapPosition,
+    ObservedSegment,
     ProbeRequest,
     ProbeResult,
     ProbeStatus,
@@ -35,6 +37,7 @@ from javes_contracts import (
 )
 from javes_routing.core.params import RoutingParams
 from javes_routing.core.expand import expand_hypotheses
+from javes_routing.core.positioning import hypothesis_rank
 from javes_routing.core.render import render_route_maps
 from javes_routing.core.step import init_state
 from javes_routing.core.update import (
@@ -49,6 +52,24 @@ from javes_routing.core.update import (
 
 UTC = timezone.utc
 T0 = datetime(2026, 11, 6, 5, 0, tzinfo=UTC)
+
+
+def test_equal_hypothesis_scores_prefer_longer_observed_coverage() -> None:
+    def hypothesis(identifier: str, windows: list[tuple[int, int]], score: float = 1.0) -> Hypothesis:
+        return Hypothesis(id=identifier, visits=[], current_node="A", status=HypothesisStatus.ALIVE, score=score, observed_segments=[
+            ObservedSegment(
+                id=f"segment-{start}", camera_ids=["A"],
+                points=[GroundPosition(timestamp=T0 + timedelta(seconds=second), x=second, y=0, floor_id="1F")
+                        for second in (start, stop)],
+            )
+            for start, stop in windows
+        ])
+
+    longer_span_with_gap = hypothesis("a", [(0, 4), (10, 14)])
+    more_observed = hypothesis("b", [(0, 7), (10, 14)])
+    higher_score = hypothesis("c", [(0, 2)], score=1.1)
+    ranked = sorted([longer_span_with_gap, more_observed, higher_score], key=hypothesis_rank)
+    assert [item.id for item in ranked] == ["c", "b", "a"]
 
 
 def _graph() -> SiteGraph:
@@ -832,9 +853,18 @@ def test_delayed_contained_overlap_uses_latest_camera_frontier() -> None:
     ]
 
 
-def test_last_known_anchor_probes_source_and_overlap_cameras() -> None:
+@pytest.mark.parametrize(
+    ("overlap", "probe_anchor_without_overlap", "expected_cameras"),
+    [(True, False, {"A", "B"}), (False, True, {"A"}), (False, False, set())],
+)
+def test_last_known_anchor_probes_source_and_overlap_cameras(
+    overlap: bool, probe_anchor_without_overlap: bool, expected_cameras: set[str],
+) -> None:
     graph = _graph()
-    params = RoutingParams(anchor_probe_window_s=5)
+    if not overlap:
+        for camera in graph.cameras.values():
+            camera.overlap_camera_ids = []
+    params = RoutingParams(anchor_probe_window_s=5, probe_anchor_without_overlap=probe_anchor_without_overlap)
     anchor = _visit("A", "unused").model_copy(
         update={
             "tracklet_ids": [],
@@ -860,10 +890,12 @@ def test_last_known_anchor_probes_source_and_overlap_cameras() -> None:
     probes, _ = expand_hypotheses(
         state, graph, params, T0 + timedelta(seconds=10)
     )
-    assert {probe.camera for probe in probes} == {"A", "B"}
-    assert {probe.reason for probe in probes} == {"ANCHOR_EVIDENCE"}
-    assert {probe.t_from for probe in probes} == {T0}
-    assert {probe.t_to for probe in probes} == {T0 + timedelta(seconds=5)}
+    assert {probe.camera for probe in probes} == expected_cameras
+    assert all(probe.reason == "ANCHOR_EVIDENCE" for probe in probes)
+    assert all(probe.t_from == T0 and probe.t_to == T0 + timedelta(seconds=5) for probe in probes)
+    if overlap:
+        assert [probe.camera for probe in probes] == ["A", "B"]
+        assert probes[0].priority > probes[1].priority
 
 
 def test_last_known_footpoint_is_projected_into_ground_evidence() -> None:

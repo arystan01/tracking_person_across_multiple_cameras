@@ -10,6 +10,9 @@ existing leased HTTP worker API. It imports public `javes_contracts` and
 Python 3.11+, FFmpeg with libx264, and ffprobe are required. On macOS use
 `brew install ffmpeg`; on Ubuntu use `sudo apt-get install ffmpeg`.
 Install the project with `python -m pip install -e '.[test,infra]'`.
+The [NVIDIA demo quickstart](../README.md#run-the-nvidia-demo) starts Clip and
+the other services together. For both NVIDIA sites, use the parent
+`data/nvidia_mtmc` directory as `NVIDIA_ROOT`.
 
 ```bash
 javes-clip-worker --main-url http://127.0.0.1:8080 \
@@ -88,6 +91,7 @@ Legal hold prevents Main from reaching this step.
 
 ```bash
 python -m pytest -q tests/test_clip_worker.py
+JAVES_RUN_REAL_CV=1 python -m pytest -q tests/test_clip_nvidia_e2e.py
 python -m pytest -q -m 'not real_cv'
 ```
 

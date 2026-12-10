@@ -66,8 +66,9 @@ export async function preparePhoto(photo: Photo) {
   })
 }
 
-export function CaseIntake({ locations, submit, period }: {
+export function CaseIntake({ locations, locationKey, period, submit }: {
   locations: Record<string, string>
+  locationKey?: string
   period?: { start: string; end: string }
   submit: (fields: IntakeFields) => Promise<void>
 }) {
@@ -75,8 +76,9 @@ export function CaseIntake({ locations, submit, period }: {
   const [fileError, setFileError] = useState('')
   const [rotation, setRotation] = useState(0)
   const [crop, setCrop] = useState(fullCrop)
-  const [known] = useState(() => localTime(period ? Date.parse(period.start) : Date.now() - 15 * 60_000))
-  const [end] = useState(() => localTime(period ? Date.parse(period.end) : Date.now()))
+  const [openedAt] = useState(Date.now)
+  const known = localTime(period ? Date.parse(period.start) : openedAt - 15 * 60_000)
+  const end = localTime(period ? Date.parse(period.end) : openedAt)
   const [busy, setBusy] = useState(false)
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
@@ -133,6 +135,10 @@ export function CaseIntake({ locations, submit, period }: {
       setError('Search end must be after the last-known time and no later than now (KST).')
       return
     }
+    if (period && (Date.parse(knownTime) < Date.parse(period.start) || Date.parse(endTime) > Date.parse(period.end))) {
+      setError('Choose times within the selected recording.')
+      return
+    }
     setBusy(true)
     try {
       await submit({
@@ -153,7 +159,7 @@ export function CaseIntake({ locations, submit, period }: {
       <label className="file-field"><input type="file" aria-label="Reference photo" disabled={busy} accept="image/jpeg,image/png,.jpg,.jpeg,.png" onChange={(e) => readFile(e.target.files?.[0])}/></label>
       {fileError && <p className="notice error" role="alert">{fileError}</p>}
       {src && <>
-        <p className="muted">Drag on the photo to select the person. Drag inside the box to move it, or a corner to resize it.</p>
+        <p className="muted">Drag on the photo to select the person. Drag inside the box to move it, or a corner to resize it. You can also enter the crop edges below.</p>
         <CropEditor crop={crop} change={setCrop} disabled={busy}>
           <PhotoCanvas src={src} crop={fullCrop} rotation={rotation} className="crop-source" name="Full reference photo"/>
         </CropEditor>
@@ -168,7 +174,8 @@ export function CaseIntake({ locations, submit, period }: {
             }}/></label>)}
         </fieldset>
         <div className="crop-result"><span>Photo used for the search</span>
-          <PhotoCanvas src={src} crop={crop} rotation={rotation} className="reference-preview" name="Cropped reference photo preview"/></div>
+          <PhotoCanvas src={src} crop={crop} rotation={rotation} className="reference-preview" name="Cropped reference photo preview"/>
+        </div>
         {crop !== fullCrop && <button type="button" className="secondary" disabled={busy} onClick={() => setCrop(fullCrop)}>Use full photo</button>}
       </>}
       </div>
@@ -178,12 +185,12 @@ export function CaseIntake({ locations, submit, period }: {
       <div className="intake-fields">
       <label>Case title<input name="title" maxLength={120} pattern=".*\S.*" title="Enter a title" placeholder="For example, Woman in red dress" required disabled={busy}/></label>
       <p className="muted">Shown in the case list and report. Avoid using a full name.</p>
-      <label>Last-known camera or zone<select name="camera" required disabled={busy}>{Object.entries(locations).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
-      <div className="field-row">
+      <label>Last-known camera or zone<select key={locationKey} name="camera" required disabled={busy}>{Object.entries(locations).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+      <div className="field-row" key={locationKey + '-known'}>
         <label>Last-known date<input type="date" name="date" defaultValue={known.date} required disabled={busy}/></label>
         <label>Last-known time<input type="time" step="1" name="time" defaultValue={known.time} required disabled={busy}/></label>
       </div>
-      <div className="field-row">
+      <div className="field-row" key={locationKey + '-end'}>
         <label>Search end date<input type="date" name="end_date" defaultValue={end.date} required disabled={busy}/></label>
         <label>Search end time<input type="time" step="1" name="end_time" defaultValue={end.time} required disabled={busy}/></label>
       </div>

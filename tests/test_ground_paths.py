@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from javes_contracts import (
     Anchors,
+    BlindNodeDef,
     CameraCalibration,
     CameraDef,
     Candidate,
@@ -28,7 +29,7 @@ from javes_contracts import (
     WalkGraphDef,
     WalkNodeDef,
 )
-from javes_routing.core.ground import build_transition_geometry
+from javes_routing.core.ground import build_transition_geometry, configured_walk_path
 from javes_routing.core.expand import expand_hypotheses
 from javes_routing.core.params import RoutingParams
 from javes_routing.core.render import render_route_maps
@@ -121,6 +122,38 @@ def _projected(timestamp: datetime, x: float, y: float) -> ProjectedTrajectoryPo
     )
 
 
+def test_clipped_cross_camera_entry_keeps_the_calibrated_speed_bound() -> None:
+    graph = _graph()
+    params = RoutingParams()
+    arrival = T0 + timedelta(seconds=0.6)
+    left = Visit(id="left", camera="A", t_in=T0, t_out=T0, score=0.99,
+                 projected_trajectory=[_projected(T0, 100, 100)])
+    distractor = Visit(id="far", camera="B", t_in=arrival, t_out=arrival, score=0.97,
+                       clipped_in=True, projected_trajectory=[_projected(arrival, 145, 100)])
+    nearby = distractor.model_copy(update={"projected_trajectory": [_projected(arrival, 109, 100)]})
+
+    denied = gate_visit_details(left, distractor, graph, params, arrival)
+    assert "calibrated camera transition" in (denied.reject_reason or "")
+    assert denied.gate_margin_s is not None and denied.gate_margin_s < 0
+    assert gate_visit_details(left, nearby, graph, params, arrival).reject_reason is None
+    unknown = distractor.model_copy(update={"projected_trajectory": []})
+    assert gate_visit_details(left, unknown, graph, params, arrival).reject_reason is None
+
+
+def test_render_walk_path_clips_to_interior_sightings_and_ignores_untrusted_turns() -> None:
+    graph = _graph()
+    edges = ["west-north", "north-east"]
+    points = [(160.0, 70.0), (200.0, 100.0), (260.0, 80.0)]
+
+    assert configured_walk_path(edges, graph, clipped_to=points) == [
+        (160.0, 70.0), (200.0, 50.0), (260.0, 80.0),
+    ]
+    assert configured_walk_path(edges, graph, clipped_to=[(160.0, 90.0), points[-1]]) == []
+    assert configured_walk_path(
+        ["west-north"], graph, clipped_to=[(180.0, 60.0), (120.0, 90.0)]
+    ) == []
+
+
 def test_directed_ground_path_uses_only_authorised_walk_edges() -> None:
     graph = _graph()
     geometry = build_transition_geometry(
@@ -189,6 +222,19 @@ def test_short_cross_camera_gap_uses_walk_graph_without_camera_edge() -> None:
     gate = gate_visit_details(first, possible, graph, params, possible.t_out)
     assert gate.reject_reason is None
     assert gate.kind == "GAP"
+
+    blind_graph = graph.model_copy(update={
+        "blind_nodes": [BlindNodeDef(id="aisle", floor="1F", map_xy=(200, 50))],
+        "edges": [
+            EdgeDef(id="A-aisle", source="A", target="aisle", t_min=2, t_typ=5, t_max=20),
+            EdgeDef(id="aisle-B", source="aisle", target="B", t_min=2, t_typ=5, t_max=20),
+        ],
+    })
+    blind_gate = gate_visit_details(first, possible, blind_graph, params, possible.t_out)
+    assert blind_gate.reject_reason is None
+    assert blind_gate.kind == "BLIND"
+    assert blind_gate.edge_ids == ("A-aisle", "aisle-B")
+    assert blind_gate.via_nodes == ("aisle",)
 
     impossible = possible.model_copy(
         update={

@@ -1,0 +1,559 @@
+{
+  "schema_version": "nvidia-12cam-source-review.v1",
+  "archive_manifest_sha256": "57caf9cc1e298b17f9df0280bdad6e79bb250a4d0d5ff8caf3027f33451b0137",
+  "evaluation_manifest_sha256": "e4e9770318ee8efb02aa25665872d5247f54c8def0c2400dd01ed3ff1b32ac97",
+  "people": {
+    "purple-overalls": {
+      "description": "Purple overalls",
+      "frames": [
+        {
+          "camera_id": "Cam001",
+          "frame_index": 0,
+          "bbox_xyxy": [
+            323,
+            214,
+            422,
+            478
+          ],
+          "foot_point_px": [
+            390,
+            465
+          ]
+        },
+        {
+          "camera_id": "Cam001",
+          "frame_index": 60,
+          "bbox_xyxy": [477, 114, 573, 344],
+          "foot_point_px": [528, 337]
+        },
+        {
+          "camera_id": "Cam001",
+          "frame_index": 114,
+          "bbox_xyxy": [610, 31, 677, 249],
+          "foot_point_px": [642, 237]
+        },
+        {
+          "camera_id": "Cam002",
+          "frame_index": 0,
+          "bbox_xyxy": [
+            1247,
+            61,
+            1305,
+            231
+          ],
+          "foot_point_px": [
+            1290,
+            230
+          ]
+        }
+      ]
+    },
+    "gray-workwear": {
+      "description": "Gray workwear",
+      "frames": [
+        {
+          "camera_id": "Cam003",
+          "frame_index": 60,
+          "bbox_xyxy": [
+            1492,
+            583,
+            1664,
+            942
+          ],
+          "foot_point_px": [
+            1565,
+            930
+          ]
+        },
+        {
+          "camera_id": "Cam010",
+          "frame_index": 60,
+          "bbox_xyxy": [
+            565,
+            242,
+            690,
+            458
+          ],
+          "foot_point_px": [
+            620,
+            440
+          ]
+        },
+        {
+          "camera_id": "Cam004",
+          "frame_index": 300,
+          "bbox_xyxy": [465, 233, 565, 476],
+          "foot_point_px": [519, 467]
+        },
+        {
+          "camera_id": "Cam004",
+          "frame_index": 330,
+          "bbox_xyxy": [436, 309, 533, 563],
+          "foot_point_px": [478, 558]
+        },
+        {
+          "camera_id": "Cam004",
+          "frame_index": 420,
+          "bbox_xyxy": [113, 630, 276, 963],
+          "foot_point_px": [189, 954]
+        },
+        {
+          "camera_id": "Cam008",
+          "frame_index": 480,
+          "bbox_xyxy": [823, 372, 899, 604],
+          "foot_point_px": [882, 596]
+        },
+        {
+          "camera_id": "Cam008",
+          "frame_index": 510,
+          "bbox_xyxy": [801, 328, 870, 544],
+          "foot_point_px": [826, 535]
+        },
+        {
+          "camera_id": "Cam001",
+          "frame_index": 564,
+          "bbox_xyxy": [1417, 539, 1582, 861],
+          "foot_point_px": [1499, 853]
+        },
+        {
+          "camera_id": "Cam001",
+          "frame_index": 582,
+          "bbox_xyxy": [1364, 470, 1491, 780],
+          "foot_point_px": [1408, 774]
+        },
+        {
+          "camera_id": "Cam001",
+          "frame_index": 600,
+          "bbox_xyxy": [1304, 405, 1438, 710],
+          "foot_point_px": [1373, 697]
+        }
+      ]
+    },
+    "black-shirt": {
+      "description": "Black shirt",
+      "frames": [
+        {
+          "camera_id": "Cam004",
+          "frame_index": 0,
+          "bbox_xyxy": [501, 364, 604, 622],
+          "foot_point_px": [552, 622]
+        },
+        {
+          "camera_id": "Cam004",
+          "frame_index": 60,
+          "bbox_xyxy": [
+            247,
+            536,
+            430,
+            870
+          ],
+          "foot_point_px": [
+            320,
+            855
+          ]
+        },
+        {
+          "camera_id": "Cam008",
+          "frame_index": 60,
+          "bbox_xyxy": [
+            1175,
+            360,
+            1288,
+            643
+          ],
+          "foot_point_px": [
+            1235,
+            614
+          ]
+        },
+        {
+          "camera_id": "Cam008",
+          "frame_index": 120,
+          "bbox_xyxy": [890, 375, 970, 617],
+          "foot_point_px": [917, 605]
+        },
+        {
+          "camera_id": "Cam008",
+          "frame_index": 150,
+          "bbox_xyxy": [791, 346, 864, 570],
+          "foot_point_px": [830, 555]
+        },
+        {
+          "camera_id": "Cam001",
+          "frame_index": 330,
+          "bbox_xyxy": [395, 620, 545, 995],
+          "foot_point_px": [517, 985]
+        },
+        {
+          "camera_id": "Cam001",
+          "frame_index": 480,
+          "bbox_xyxy": [349, 169, 475, 425],
+          "foot_point_px": [438, 411]
+        }
+      ]
+    },
+    "pink-overalls": {
+      "description": "Pink overalls",
+      "frames": [
+        {
+          "camera_id": "Cam009",
+          "frame_index": 0,
+          "bbox_xyxy": [
+            970,
+            330,
+            1055,
+            615
+          ],
+          "foot_point_px": [
+            1025,
+            605
+          ]
+        },
+        {
+          "camera_id": "Cam012",
+          "frame_index": 0,
+          "bbox_xyxy": [
+            1103,
+            688,
+            1172,
+            921
+          ],
+          "foot_point_px": [
+            1135,
+            910
+          ]
+        },
+        {
+          "camera_id": "Cam009",
+          "frame_index": 60,
+          "bbox_xyxy": [
+            959,
+            243,
+            1037,
+            479
+          ],
+          "foot_point_px": [
+            998,
+            475
+          ]
+        },
+        {
+          "camera_id": "Cam006",
+          "frame_index": 450,
+          "bbox_xyxy": [
+            360,
+            302,
+            467,
+            611
+          ]
+        },
+        {
+          "camera_id": "Cam007",
+          "frame_index": 600,
+          "bbox_xyxy": [
+            943,
+            330,
+            1055,
+            635
+          ]
+        }
+      ]
+    },
+    "turquoise-shirt": {
+      "description": "Turquoise shirt",
+      "frames": [
+        {
+          "camera_id": "Cam005",
+          "frame_index": 0,
+          "bbox_xyxy": [
+            1211,
+            335,
+            1310,
+            595
+          ],
+          "foot_point_px": [
+            1240,
+            593
+          ]
+        },
+        {
+          "camera_id": "Cam011",
+          "frame_index": 0,
+          "bbox_xyxy": [
+            913,
+            343,
+            980,
+            570
+          ],
+          "foot_point_px": [
+            941,
+            551
+          ]
+        }
+      ]
+    },
+    "white-workwear": {
+      "description": "White workwear",
+      "frames": [
+        {
+          "camera_id": "Cam009",
+          "frame_index": 60,
+          "bbox_xyxy": [
+            494,
+            82,
+            542,
+            233
+          ],
+          "foot_point_px": [
+            516,
+            226
+          ]
+        },
+        {
+          "camera_id": "Cam011",
+          "frame_index": 120,
+          "bbox_xyxy": [
+            292,
+            512,
+            423,
+            856
+          ],
+          "foot_point_px": [
+            345,
+            834
+          ]
+        },
+        {
+          "camera_id": "Cam011",
+          "frame_index": 180,
+          "bbox_xyxy": [
+            364,
+            455,
+            490,
+            770
+          ],
+          "foot_point_px": [
+            424,
+            734
+          ]
+        },
+        {
+          "camera_id": "Cam005",
+          "frame_index": 240,
+          "bbox_xyxy": [
+            440,
+            420,
+            552,
+            711
+          ],
+          "foot_point_px": [
+            512,
+            693
+          ]
+        },
+        {
+          "camera_id": "Cam011",
+          "frame_index": 360,
+          "bbox_xyxy": [
+            281,
+            399,
+            355,
+            674
+          ],
+          "foot_point_px": [
+            322,
+            649
+          ]
+        },
+        {
+          "camera_id": "Cam011",
+          "frame_index": 420,
+          "bbox_xyxy": [
+            234,
+            470,
+            322,
+            774
+          ],
+          "foot_point_px": [
+            289,
+            751
+          ]
+        },
+        {
+          "camera_id": "Cam011",
+          "frame_index": 480,
+          "bbox_xyxy": [
+            124,
+            568,
+            260,
+            931
+          ],
+          "foot_point_px": [
+            215,
+            915
+          ]
+        },
+        {
+          "camera_id": "Cam009",
+          "frame_index": 540,
+          "bbox_xyxy": [
+            385,
+            90,
+            461,
+            258
+          ],
+          "foot_point_px": [
+            425,
+            240
+          ]
+        }
+      ]
+    },
+    "vest-and-long-trousers": {
+      "description": "Vest and long trousers",
+      "frames": [
+        {
+          "camera_id": "Cam011",
+          "frame_index": 360,
+          "bbox_xyxy": [
+            489,
+            485,
+            604,
+            810
+          ],
+          "foot_point_px": [
+            550,
+            777
+          ]
+        },
+        {
+          "camera_id": "Cam011",
+          "frame_index": 0,
+          "bbox_xyxy": [
+            254,
+            419,
+            343,
+            645
+          ]
+        }
+      ]
+    },
+    "vest-and-shorts": {
+      "description": "Vest and shorts",
+      "frames": [
+        {
+          "camera_id": "Cam010",
+          "frame_index": 0,
+          "bbox_xyxy": [
+            1630,
+            149,
+            1710,
+            309
+          ],
+          "foot_point_px": [
+            1660,
+            293
+          ]
+        },
+        {
+          "camera_id": "Cam010",
+          "frame_index": 120,
+          "bbox_xyxy": [
+            1313,
+            160,
+            1390,
+            355
+          ],
+          "foot_point_px": [
+            1354,
+            347
+          ]
+        },
+        {
+          "camera_id": "Cam010",
+          "frame_index": 180,
+          "bbox_xyxy": [
+            1210,
+            148,
+            1295,
+            298
+          ],
+          "foot_point_px": [
+            1246,
+            289
+          ]
+        },
+        {
+          "camera_id": "Cam002",
+          "frame_index": 360,
+          "bbox_xyxy": [
+            1104,
+            428,
+            1201,
+            646
+          ],
+          "foot_point_px": [
+            1150,
+            635
+          ]
+        },
+        {
+          "camera_id": "Cam002",
+          "frame_index": 420,
+          "bbox_xyxy": [
+            1152,
+            277,
+            1234,
+            497
+          ],
+          "foot_point_px": [
+            1185,
+            479
+          ]
+        },
+        {
+          "camera_id": "Cam001",
+          "frame_index": 480,
+          "bbox_xyxy": [
+            544,
+            112,
+            614,
+            316
+          ],
+          "foot_point_px": [
+            580,
+            300
+          ]
+        },
+        {
+          "camera_id": "Cam001",
+          "frame_index": 540,
+          "bbox_xyxy": [
+            409,
+            195,
+            487,
+            431
+          ],
+          "foot_point_px": [
+            450,
+            415
+          ]
+        }
+      ]
+    }
+  },
+  "reference_people": {
+    "cam001-local-person": "purple-overalls",
+    "cam002-local-person": "purple-overalls",
+    "cam003-local-person": "gray-workwear",
+    "cam004-local-person": "black-shirt",
+    "cam005-local-person": "turquoise-shirt",
+    "cam006-local-person": "pink-overalls",
+    "cam007-local-person": "pink-overalls",
+    "cam008-local-person": "black-shirt",
+    "cam010-local-person": "gray-workwear",
+    "cam011-local-person": "vest-and-long-trousers",
+    "cam012-local-person": "pink-overalls",
+    "pink-overall-worker": "pink-overalls"
+  }
+}

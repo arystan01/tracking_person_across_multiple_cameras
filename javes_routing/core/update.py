@@ -31,7 +31,7 @@ from javes_contracts import (
 from .frontier import record_probe_progress
 from .ground import build_transition_geometry
 from .params import RoutingParams
-from .positioning import project_trajectory
+from .positioning import hypothesis_rank, project_trajectory
 from .timemodel import (
     arrival_mass,
     blind_dwell_likelihood,
@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 # every available frame was processed.  Keep genuinely partial windows
 # distinct while avoiding an endless re-probe for sub-millisecond rounding.
 _FULL_COVERAGE_TOLERANCE = 1e-3
+REACQUISITION_REVIEW = "REACQUISITION_REVIEW"
 
 
 def _make_id(prefix: str, *parts: object) -> str:
@@ -166,15 +167,43 @@ def merge_tracklets_to_visits(
 
     by_camera: dict[str, list[Tracklet]] = {}
     top_tracklets_by_probe: set[str] = set()
-    by_probe: dict[str, list[tuple[float, str]]] = {}
+    by_probe: dict[str, list[tuple[float, Tracklet]]] = {}
     for tracklet in valid_tracklets:
         if tracklet.id in score_map:
             by_probe.setdefault(tracklet.probe_id or tracklet.id, []).append(
-                (max(score_map[tracklet.id]), tracklet.id)
+                (max(score_map[tracklet.id]), tracklet)
             )
     for values in by_probe.values():
-        values.sort(key=lambda item: (-item[0], item[1]))
-        top_tracklets_by_probe.update(tracklet_id for _, tracklet_id in values[: params.cands_per_probe])
+        values.sort(key=lambda item: (-item[0], item[1].id))
+        limit = params.cands_per_probe
+        preferred = values[:limit]
+        top_tracklets_by_probe.update(item.id for _, item in preferred)
+        if not params.use_st:
+            continue
+        preferred_tracklets = [item for _, item in preferred]
+        extra = [
+            item for _, item in values[limit:]
+            if item.trajectory and graph.cameras[item.camera].calibration is not None
+            and all(
+                current.t_out < item.t_in or item.t_out < current.t_in
+                for current in preferred_tracklets
+            )
+        ]
+        if not extra:
+            continue
+        # Supplement the ordinary candidates in time ranges they leave open.
+        # Extra candidates competing at the same instant still share the limit.
+        endpoints = sorted({at for item in extra for at in (item.t_in, item.t_out)})
+        index_by_time = {at: index for index, at in enumerate(endpoints)}
+        concurrent = [0] * len(endpoints)
+        for item in extra:
+            start = index_by_time[item.t_in]
+            stop = index_by_time[item.t_out] + 1
+            if max(concurrent[start:stop]) >= limit:
+                continue
+            top_tracklets_by_probe.add(item.id)
+            for position in range(start, stop):
+                concurrent[position] += 1
     for tracklet in valid_tracklets:
         # Tracklets without a Candidate do not describe the target.
         if tracklet.id not in score_map:
@@ -211,6 +240,20 @@ def merge_tracklets_to_visits(
         for group in groups:
             first, last = group[0], group[-1]
             tracklet_ids = sorted(item.id for item in group)
+            competing_candidates = 0
+            if params.crowd_review_enabled:
+                floor = graph.cameras[camera].appearance_floor
+                if floor is None:
+                    floor = params.score_clip_min
+                own_ids = set(tracklet_ids)
+                competing_candidates = max(
+                    sum(
+                        score >= floor and other.id not in own_ids
+                        and other.t_in <= item.t_out and other.t_out >= item.t_in
+                        for score, other in by_probe[item.probe_id or item.id]
+                    )
+                    for item in group
+                )
             scores = sorted(
                 (score for item in group for score in score_map.get(item.id, [])),
                 reverse=True,
@@ -254,6 +297,7 @@ def merge_tracklets_to_visits(
                     t_in=first.t_in,
                     t_out=t_out,
                     tracklet_ids=tracklet_ids,
+                    source_probe_ids=sorted({item.probe_id for item in group if item.probe_id}),
                     entry_edges=_edges_for_bbox(camera, first.bbox_first, graph),
                     exit_edges=_edges_for_bbox(camera, last.bbox_last, graph),
                     score=appearance,
@@ -262,6 +306,7 @@ def merge_tracklets_to_visits(
                     clipped_out=last.clipped_out,
                     projected_trajectory=projected_trajectory,
                     trajectory_approximate=trajectory_approximate,
+                    competing_candidates=competing_candidates,
                 )
             )
     return sorted(visits, key=lambda item: (item.t_in, item.t_out, item.camera, item.id))
@@ -358,6 +403,35 @@ def gate_visit_details(
             kind=("GAP" if dt > params.observed_gap_s else "OVERLAP"),
         )
 
+    ground_pair = None
+    ground_duration = None
+    if (
+        last_visit.source == visit.source == "PERCEPTION"
+        and last_visit.projected_trajectory
+        and visit.projected_trajectory
+    ):
+        left = last_visit.projected_trajectory[-1]
+        right = visit.projected_trajectory[0]
+        scale = _floor_scale(graph, left.floor_id)
+        if left.floor_id == right.floor_id and scale is not None:
+            ground_pair = (left, right)
+            ground_duration = (right.timestamp - left.timestamp).total_seconds()
+            distance_min = max(
+                math.hypot(right.x - left.x, right.y - left.y) * scale
+                - left.calibration_error_m - right.calibration_error_m,
+                0.0,
+            )
+            # These are measured points with corrected timestamps. A clipped
+            # track may have more observations, but cannot move their endpoints.
+            minimum = distance_min / max(params.max_speed, 1e-9)
+            if ground_duration < minimum:
+                return GateResult(
+                    0.0,
+                    reject_reason=(f"calibrated camera transition requires {minimum:.3f}s "
+                                   f"but only {ground_duration:.3f}s is available"),
+                    gate_margin_s=ground_duration - minimum,
+                )
+
     if (
         _declared_overlap(last_visit.camera, visit.camera, graph)
         and dt <= params.gap_bridge_max_s
@@ -382,32 +456,6 @@ def gate_visit_details(
                         kind="GAP",
                         gate_margin_s=dt - minimum_s,
                     )
-
-    # Camera topology is intentionally coarse: calibrated observations can be
-    # closer than the camera-node graph suggests (overlapping views and blind
-    # aisle hand-offs).  A short cross-camera gap is physically admissible when
-    # the immutable pedestrian graph provides an obstacle-safe directed path
-    # and that path can be walked within the elapsed time.  This never falls
-    # back to a straight endpoint line.
-    if (
-        dt <= params.gap_bridge_max_s
-        and last_visit.projected_trajectory
-        and visit.projected_trajectory
-    ):
-        geometry = build_transition_geometry(
-            last_visit.projected_trajectory[-1],
-            visit.projected_trajectory[0],
-            graph,
-            params,
-        )
-        if geometry is not None:
-            minimum_s = geometry.distance_min_m / max(params.gate_speed, 1e-9)
-            if dt >= minimum_s - params.clock_tolerance_s:
-                return GateResult(
-                    0.0,
-                    kind="GAP",
-                    gate_margin_s=dt - minimum_s,
-                )
 
     skip_lateness = last_visit.clipped_out or visit.clipped_in
     candidates: list[tuple[float, tuple[str, ...], tuple[str, ...], str]] = []
@@ -532,6 +580,7 @@ def gate_visit_details(
                 )
 
     blind_ids = {node.id for node in graph.blind_nodes}
+    ground_geometry = None
     for first in sorted(graph.get_edges_from(last_visit.camera), key=lambda item: item.id):
         if first.target not in blind_ids:
             continue
@@ -554,6 +603,24 @@ def gate_visit_details(
                     * blind_dwell_likelihood(dwell, node)
                     * edge_time_likelihood(scaled_second.t_typ, scaled_second)
                 )
+                if (
+                    ground_pair is not None and ground_duration is not None
+                    and 0.0 < ground_duration <= params.gap_bridge_max_s
+                    and first.id not in params.edge_timing_overrides
+                    and second.id not in params.edge_timing_overrides
+                ):
+                    if ground_geometry is None:
+                        ground_geometry = build_transition_geometry(*ground_pair, graph, params)
+                    if ground_geometry is not None:
+                        # A coarse blind hub can imply a long dwell even when
+                        # the calibrated track brackets a short, walkable passage.
+                        minimum = ground_geometry.distance_min_m / max(params.max_speed, 1e-9)
+                        midpoint_m = (ground_geometry.distance_min_m + ground_geometry.distance_max_m) / 2
+                        typical = max(midpoint_m / max(params.walk_speed, 1e-9), minimum)
+                        if typical > 0.0:
+                            likelihood = max(likelihood, time_likelihood(
+                                ground_duration, minimum, typical, typical * params.tmax_over_ttyp,
+                            ))
             candidates.append((max(likelihood, 1e-12), (first.id, second.id), (node.id,), "BLIND"))
 
     if graph.outside is not None:
@@ -586,6 +653,30 @@ def gate_visit_details(
         ):
             likelihood = 1.0 if skip_lateness else outside_dwell_likelihood(max(dt, 0.1), graph.outside)
             candidates.append((max(likelihood, 1e-12), (), ("OUTSIDE",), "OUTSIDE"))
+
+    # A walkable ground path can fill gaps in the coarse camera graph. Prefer
+    # a feasible declared transition so blind dwell, its node and edge timing
+    # remain part of the hypothesis when geometric snapping also succeeds.
+    if (
+        not candidates
+        and dt <= params.gap_bridge_max_s
+        and last_visit.projected_trajectory
+        and visit.projected_trajectory
+    ):
+        geometry = ground_geometry or build_transition_geometry(
+            last_visit.projected_trajectory[-1],
+            visit.projected_trajectory[0],
+            graph,
+            params,
+        )
+        if geometry is not None:
+            minimum_s = geometry.distance_min_m / max(params.gate_speed, 1e-9)
+            if dt >= minimum_s - params.clock_tolerance_s:
+                return GateResult(
+                    0.0,
+                    kind="GAP",
+                    gate_margin_s=dt - minimum_s,
+                )
 
     if not candidates:
         margin = max(hard_gate_margins) if hard_gate_margins else None
@@ -1025,6 +1116,13 @@ def compute_appearance_log_lik(score: float, clip_min: float = 0.01) -> float:
     return math.log(appearance / (1.0 - appearance))
 
 
+def _visit_appearance_log_lik(visit: Visit, params: RoutingParams) -> float:
+    score = compute_appearance_log_lik(visit.score, params.score_clip_min)
+    if params.crowd_review_enabled:
+        score -= params.crowd_penalty_k * math.log1p(visit.competing_candidates)
+    return score
+
+
 def compute_miss_log_lik(p_det: float, f_mass: float = 1.0) -> float:
     return math.log(max(1.0 - p_det * min(max(f_mass, 0.0), 1.0), 1e-12))
 
@@ -1098,7 +1196,9 @@ def recompute_hypothesis_score(
     score = hypothesis.miss_count * compute_miss_log_lik(params.p_det)
     for index, visit in enumerate(hypothesis.visits):
         if visit.source == "PERCEPTION":
-            score += compute_appearance_log_lik(visit.score, params.score_clip_min)
+            score += _visit_appearance_log_lik(visit, params)
+        if visit.source == "MANUAL":
+            score += math.log(max(visit.score, params.score_clip_min))
         if index:
             gate = gate_visit_details(
                 hypothesis.visits[index - 1], visit, graph, params, now, profile,
@@ -1432,6 +1532,24 @@ def _visit_sequence_key(visit: Visit) -> tuple:
     return (visit.t_out, visit.t_in, visit.camera, visit.id)
 
 
+def _needs_reacquisition_review(
+    previous: Visit, current: Visit, params: RoutingParams, confirmed: set[str],
+) -> bool:
+    return (
+        params.review_same_camera_reacquisition
+        and previous.camera == current.camera
+        and previous.source == current.source == "PERCEPTION"
+        and bool(previous.tracklet_ids and current.tracklet_ids)
+        # A new finite probe restarts its tracker. Splits in the same probe
+        # have a common tracker context and keep their existing gap gates.
+        and bool(previous.source_probe_ids and current.source_probe_ids)
+        and set(previous.source_probe_ids).isdisjoint(current.source_probe_ids)
+        and set(current.tracklet_ids).isdisjoint(previous.tracklet_ids)
+        and confirmed.isdisjoint(current.tracklet_ids)
+        and (current.t_in - previous.t_out).total_seconds() > params.observed_gap_s
+    )
+
+
 def _branch_with_out_of_order_visit(
     hypothesis: Hypothesis,
     visit: Visit,
@@ -1578,8 +1696,8 @@ def update_hypotheses(
     # a beam slot or poison an associated Visit containing accepted evidence.
     tracklets = [tracklet for tracklet in tracklets if tracklet.id not in banned]
     visits = merge_tracklets_to_visits(tracklets, candidates, graph, params, now)
-    # Beam expansion remains bounded by ``cands_per_probe``, but every
-    # Candidate already exposed to Controls must remain confirmable later.
+    # Every Candidate exposed to Controls must remain confirmable later,
+    # including evidence left out of automatic route expansion.
     # Keep the lower-ranked Visits as review-only evidence instead of silently
     # losing them when their probe result has been consumed.
     review_params = params.model_copy(
@@ -1602,9 +1720,21 @@ def update_hypotheses(
     review_visits = sorted(
         review_visits_by_id.values(), key=_visit_sequence_key
     )
+    new_visits = tuple(visits)
     for review_visit in review_visits:
-        if set(review_visit.tracklet_ids) & confirmed:
-            visits.append(review_visit)
+        corroboration_may_have_arrived = (
+            REACQUISITION_REVIEW in review_visit.flags
+            and any(
+                incoming.id != review_visit.id
+                and incoming.t_in <= review_visit.t_out
+                and incoming.t_out >= review_visit.t_in - timedelta(seconds=params.gap_bridge_max_s)
+                for incoming in new_visits
+            )
+        )
+        if set(review_visit.tracklet_ids) & confirmed or corroboration_may_have_arrived:
+            visits.append(review_visit.model_copy(update={
+                "flags": [flag for flag in review_visit.flags if flag != REACQUISITION_REVIEW],
+            }))
     state.pending_review_visits = [
         visit for visit in review_visits
         if not (set(visit.tracklet_ids) & (confirmed | banned))
@@ -1642,6 +1772,8 @@ def update_hypotheses(
         replaced_hypothesis_ids: set[str] = set()
         any_compatible = False
         gated_against_existing = False
+        reacquisition_pending = False
+        has_observed_predecessor = False
         for hypothesis in snapshot:
             if hypothesis.status == HypothesisStatus.ENDED or not hypothesis.visits:
                 continue
@@ -1650,6 +1782,7 @@ def update_hypotheses(
                 branches.append(updated)
                 replaced_hypothesis_ids.add(hypothesis.id)
                 any_compatible = True
+                has_observed_predecessor = True
                 continue
             if set(visit.tracklet_ids) & _all_tracklet_ids(hypothesis):
                 continue
@@ -1665,8 +1798,15 @@ def update_hypotheses(
                     profile,
                 )
                 if ordered_branch is not None:
+                    if any(
+                        _needs_reacquisition_review(left, right, params, confirmed)
+                        for left, right in zip(ordered_branch.visits, ordered_branch.visits[1:])
+                    ):
+                        reacquisition_pending = True
+                        continue
                     branches.append(ordered_branch)
                     any_compatible = True
+                    has_observed_predecessor |= any(item.tracklet_ids for item in hypothesis.visits)
                     continue
             gate = gate_visit_details(
                 hypothesis.visits[-1], visit, graph, params, now, profile,
@@ -1695,8 +1835,28 @@ def update_hypotheses(
                     branches.append(_branch_with_visit(hypothesis, override_visit, override_gate, graph, params, confirmed))
                     any_compatible = True
                 continue
+            previous = hypothesis.visits[-1]
+            if _needs_reacquisition_review(previous, visit, params, confirmed):
+                reacquisition_pending = True
+                continue
             branches.append(_branch_with_visit(hypothesis, visit, gate, graph, params, confirmed))
             any_compatible = True
+            has_observed_predecessor |= bool(previous.tracklet_ids)
+
+        if reacquisition_pending and not has_observed_predecessor and confirmed.isdisjoint(visit.tracklet_ids):
+            # A physically possible gap does not establish identity. Keep the
+            # existing route and retain the proposed sighting for review. An
+            # anchor-only branch would let the same ambiguous sighting bypass
+            # this check as if it were the first observation of the case.
+            state.pending_review_visits.append(visit.model_copy(update={
+                "flags": sorted(set(visit.flags) | {REACQUISITION_REVIEW}),
+            }))
+            continue
+        if params.review_same_camera_reacquisition and has_observed_predecessor:
+            state.pending_review_visits = [
+                item for item in state.pending_review_visits
+                if item.id != visit.id or REACQUISITION_REVIEW not in item.flags
+            ]
 
         hypotheses = [
             hypothesis for hypothesis in hypotheses
@@ -1704,7 +1864,7 @@ def update_hypotheses(
         ]
         hypotheses.extend(branches)
         if not any_compatible:
-            initial_score = compute_appearance_log_lik(visit.score, params.score_clip_min) + compute_miss_log_lik(params.p_det)
+            initial_score = _visit_appearance_log_lik(visit, params) + compute_miss_log_lik(params.p_det)
             if initial_score >= params.new_hyp_floor:
                 hypotheses.append(
                     Hypothesis(
@@ -1748,7 +1908,10 @@ def update_hypotheses(
         for hypothesis in hypotheses
     ]
     scored = _merge_hypotheses(scored)
-    scored.sort(key=lambda item: (-item.score, item.id))
+    scored.sort(key=lambda item: (
+        bool(item.visits and all(visit.source == "MANUAL" for visit in item.visits)),
+        *hypothesis_rank(item),
+    ))
     if len(scored) > params.B:
         for hypothesis in scored[params.B :]:
             rejected.append(

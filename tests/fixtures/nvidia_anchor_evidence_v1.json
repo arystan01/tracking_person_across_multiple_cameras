@@ -1,0 +1,25 @@
+{
+  "provenance": "Manual foot-point review of the pinned native 1920x1080 archive frames. These are camera-entry regressions, outside the independent acceptance split.",
+  "scenarios": {
+    "Cam005": {
+      "identity": "turquoise-worker",
+      "start_s": 0,
+      "end_s": 5,
+      "reference_bbox_xyxy": [1211, 335, 1310, 595],
+      "reference_foot_xy": [1260.5, 595],
+      "checkpoint_time_s": 2,
+      "checkpoint_bbox_xyxy": [1218, 532, 1334, 867],
+      "checkpoint_foot_xy": [1286, 866]
+    },
+    "Cam007": {
+      "identity": "pink-overall-worker",
+      "start_s": 18,
+      "end_s": 20,
+      "reference_bbox_xyxy": [1032, 222, 1113, 477],
+      "reference_foot_xy": [1081, 469],
+      "checkpoint_time_s": 19,
+      "checkpoint_bbox_xyxy": [1064, 274, 1150, 555],
+      "checkpoint_foot_xy": [1095, 552]
+    }
+  }
+}

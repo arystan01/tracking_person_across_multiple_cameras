@@ -412,8 +412,9 @@ def test_renderer_is_safe_deterministic_multifloor_svg() -> None:
     floor_one = next(item.svg for item in first.maps if item.floor_id == "1F")
     assert 'data-role="best-route"' in floor_one
     assert 'data-approximate="false"' in floor_one
-    assert 'data-role="alternative-path"' in floor_one
-    assert 'stroke-dasharray="5 7"' in floor_one
+    assert 'data-role="inferred-path"' in floor_one
+    assert 'data-role="alternative-path"' not in floor_one
+    assert "180.00,130.00" not in floor_one
     assert "100.00,300.00" not in floor_one
     assert 'data-role="inter-floor"' not in floor_one
     floor_two = next(item.svg for item in first.maps if item.floor_id == "2F")

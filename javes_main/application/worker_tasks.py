@@ -7,13 +7,14 @@ import hashlib
 import hmac
 import json
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
 from javes_contracts import (
     ClipRecord,
     ClipPurgeResult,
     ExportClipsResult,
     ProbeResult,
+    ProbeStatus,
     TargetGalleryResult,
     WorkerClaimRequest,
     WorkerClaimResponse,
@@ -25,6 +26,7 @@ from javes_contracts import (
     WorkerTaskResultRequest,
 )
 from javes_main.domain import JobState, OutboxState, OutboxTopic
+from javes_contracts.transport import WorkerComponent, WorkerOperation
 from javes_main.ports import CaseRepository, Clock
 
 from .case_manager import CaseManager, _fingerprint
@@ -48,7 +50,7 @@ COMPONENT_TOPICS: dict[str, set[str]] = {
     },
 }
 
-TOPIC_OPERATIONS = {
+TOPIC_OPERATIONS: dict[str, WorkerOperation] = {
     OutboxTopic.TARGET_GALLERY.value: "GALLERY_BUILD",
     OutboxTopic.PERCEPTION_CANCEL.value: "PERCEPTION_CANCEL",
     OutboxTopic.CLIP_CUT.value: "CLIP_CUT",
@@ -169,13 +171,14 @@ class WorkerTaskService:
         topics = COMPONENT_TOPICS.get(component)
         if topics is None:
             raise KeyError(f"unknown worker component {component!r}")
+        component_tag = cast(WorkerComponent, component)
         now = self.clock.now()
         expires = now + timedelta(seconds=request.lease_seconds)
         tasks: list[WorkerTaskEnvelope] = []
         with self.repository.transaction():
             self.repository.reclaim_expired_outbox(now=now)
             if component == "perception":
-                self.repository.reclaim_expired_jobs(now=now)
+                self.manager.recover_expired_probe_leases()
             messages = self.repository.claim_outbox(
                 worker_id=request.worker_id,
                 now=now,
@@ -188,7 +191,7 @@ class WorkerTaskService:
                     WorkerTaskEnvelope(
                         task_id=message.message_id,
                         case_id=message.case_id,
-                        component=component,
+                        component=component_tag,
                         operation=TOPIC_OPERATIONS[message.topic],
                         attempt=message.attempt,
                         lease_token=self._lease_token(
@@ -229,7 +232,10 @@ class WorkerTaskService:
                             ),
                             lease_expires_at=expires,
                             deadline=job.payload.deadline,
-                            payload=job.payload.model_dump(mode="json", by_alias=True),
+                            payload=job.payload.model_dump(
+                                mode="json", by_alias=True,
+                                exclude={"site_id"} if job.payload.site_id is None else None,
+                            ),
                         )
                     )
         return WorkerClaimResponse(tasks=tasks)
@@ -240,7 +246,7 @@ class WorkerTaskService:
             raise LeaseError("lease token does not match task")
         source = claims.get("source")
         if source == "job":
-            record = self.repository.get_job(task_id)
+            record = self.repository.get_job(task_id, for_update=True)
         elif source == "outbox":
             record = self.repository.get_outbox(task_id)
             if record.topic not in COMPONENT_TOPICS[component]:
@@ -495,7 +501,7 @@ class WorkerTaskService:
                         record.job_id,
                         ProbeResult(
                             probe_id=record.payload.probe.probe_id,
-                            status="FAILED",
+                            status=ProbeStatus.FAILED,
                             coverage_ratio=0.0,
                             error_code=request.error_code,
                         ),

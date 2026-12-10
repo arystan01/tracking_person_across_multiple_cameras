@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from javes_contracts import (
     ArtifactManifest,
@@ -39,14 +41,19 @@ class PerceptionTaskRunner:
         worker: PerceptionWorker,
         client: HttpWorkerClient,
         state: PerceptionStateStore,
+        *,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self.worker = worker
         self.client = client
         self.state = state
+        self._now = now or (lambda: datetime.now(timezone.utc))
         self._active: dict[str, WorkerTaskEnvelope] = {}
         self._artifact_created_at: dict[str, datetime] = {}
 
-    def _manifest(self, object_key: str, kind: str, now: datetime) -> ArtifactManifest:
+    def _manifest(
+        self, object_key: str, kind: Literal["crop", "embedding", "gallery"], now: datetime
+    ) -> ArtifactManifest:
         data, mime_type = self.worker.artifacts.get(object_key)
         created_at = self._artifact_created_at.setdefault(object_key, now)
         return ArtifactManifest(
@@ -77,13 +84,13 @@ class PerceptionTaskRunner:
     ) -> WorkerTaskResultRequest:
         if task.operation == "GALLERY_BUILD":
             command = TargetGalleryCommand.model_validate(task.payload)
-            result = self.worker.update_gallery(command)
-            manifests = [self._manifest(result.gallery_ref, "gallery", now)]
+            gallery = self.worker.update_gallery(command)
+            manifests = [self._manifest(gallery.gallery_ref, "gallery", now)]
             # A base-gallery confirm writes only its new complete matrix.
             # source_count counts vectors, not newly created source files.
             if command.source != "confirmed_tracklet" or not command.base_gallery_ref:
-                for index in range(result.source_count):
-                    prefix = f"cases/{result.case_id}/perception/gallery/sources/"
+                for index in range(gallery.source_count):
+                    prefix = f"cases/{gallery.case_id}/perception/gallery/sources/"
                     manifests.append(self._manifest(
                         f"{prefix}{command.command_id}/{index:04d}.npz", "gallery", now
                     ))
@@ -93,7 +100,7 @@ class PerceptionTaskRunner:
                         ))
             return WorkerTaskResultRequest(
                 lease_token=task.lease_token,
-                result=result.model_dump(mode="json"),
+                result=gallery.model_dump(mode="json"),
                 artifacts=manifests,
             )
         if task.operation in {"PROBE", "PERCEPTION_CANCEL"}:
@@ -165,7 +172,7 @@ class PerceptionTaskRunner:
                 # that outbox task because the original job is already CANCELLED.
                 self.worker.cancel(
                     PerceptionProbeJob.model_validate(task.payload),
-                    datetime.now(timezone.utc),
+                    self._now(),
                 )
                 self._active.pop(task.task_id, None)
                 return
@@ -178,7 +185,7 @@ class PerceptionTaskRunner:
             else:
                 delivery = self._execute(
                     task,
-                    datetime.now(timezone.utc),
+                    self._now(),
                 )
                 self.state.save_task_result(task.task_id, fingerprint, delivery)
             self.client.complete(task, delivery)

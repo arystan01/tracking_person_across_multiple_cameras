@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -19,6 +20,7 @@ from javes_main.observability import JsonFormatter, redact
 from javes_main.persistence.backup import (
     _transaction_timeout_compatibility_only,
     backup_database,
+    main as backup_cli,
     rehearse_restore,
     restore_database,
     safe_restore_database,
@@ -235,6 +237,58 @@ def test_isolated_restore_rehearsal_reports_real_invariants_and_timings(
     serialized = report_path.read_text(encoding="utf-8")
     assert str(tmp_path) not in serialized
     assert "sqlite:///" not in serialized
+
+
+def test_rollback_preflight_rejects_pre_deletion_checkpoint(tmp_path: Path) -> None:
+    current_db = tmp_path / "main.sqlite"
+    restored_db = tmp_path / "restored.sqlite"
+    current_url = f"sqlite:///{current_db}"
+    restored_url = f"sqlite:///{restored_db}"
+    current_media = tmp_path / "media"
+    restored_media = tmp_path / "restored-media"
+    current_media.mkdir()
+    media = current_media / "private-reference.jpg"
+    media.write_bytes(b"original media")
+    upgrade_database(current_url)
+    before = backup_database(current_url, tmp_path / "before.sqlite")
+    safe_restore_database(restored_url, before)
+    shutil.copytree(current_media, restored_media)
+
+    def preflight(name: str) -> tuple[int, dict]:
+        report = tmp_path / name
+        status = backup_cli([
+            "rollback-preflight", str(report),
+            "--database-url", restored_url,
+            "--authoritative-database-url", current_url,
+            "--restored-artifact-root", str(restored_media),
+            "--authoritative-artifact-root", str(current_media),
+        ])
+        serialized = report.read_text(encoding="utf-8")
+        assert str(tmp_path) not in serialized
+        assert "private-reference" not in serialized
+        return status, json.loads(serialized)
+
+    status, report = preflight("consistent.json")
+    assert status == 0
+    assert report["status"] == "PASS"
+
+    media.write_bytes(b"changed media!")
+    status, report = preflight("changed-media.json")
+    assert status == 1
+    assert report["differing_tables"] == []
+    assert report["authoritative_artifact_count"] == report["restored_artifact_count"]
+
+    media.unlink()
+    with sqlite3.connect(current_db) as connection:
+        connection.execute(
+            "INSERT INTO case_events VALUES (?, ?, ?, ?, ?)",
+            ("evt-test", "case-test", "CASE_DELETED", NOW.isoformat(), "{}"),
+        )
+    status, report = preflight("stale.json")
+    assert status == 1
+    assert report["differing_tables"] == ["case_events"]
+    assert report["artifact_snapshot_matches"] is False
+    assert (restored_media / media.name).read_bytes() == b"original media"
 
 
 def test_secret_scanner_reports_locations_without_echoing_secret(

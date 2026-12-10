@@ -1,23 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-import pytest
 
 from javes_contracts import (
     Anchors,
-    Candidate,
     CaseInfo,
     Hypothesis,
     HypothesisStatus,
-    ProbeRequest,
-    ProbeResult,
     ProbeStatus,
     ProbedWindow,
-    RegionDef,
     SearchMode,
-    SearchState,
-    StopReason,
-    Tracklet,
     Visit,
 )
 from javes_routing.core.params import RoutingParams

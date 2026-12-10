@@ -11,16 +11,44 @@ import hashlib
 import json
 import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TypedDict
 
 import yaml
 
+from .publisher import PublishConflictError, preview_params, preview_site, publish_params, publish_site
+from .registry import FilesystemSiteConfigRegistry, model_checksum
+from javes_routing.core.site import parse_site
+
 SITE_ID = "nvidia-mtmc-12cam"
 SITE_VERSION = "nvidia-12cam-v1"
+PHYSICAL_SITE_VERSION = "nvidia-12cam-v2"
+MAP_SHA256 = "4eb7e14fb0aabfdd6e29ee9c5bc8de52d872e2d7e60f833474fe3078947ecf94"
 PARAMS_VERSION = "nvidia-eval-params-v1"
+ANCHOR_PARAMS_VERSION = "nvidia-anchor-params-v2"
+REACQUISITION_PARAMS_VERSION = "nvidia-reacquisition-params-v3"
+FOUR_CAM_SITE_ID = "nvidia-mtmc-4cam"
+FOUR_CAM_SITE_VERSION = "nvidia-4cam-v1"
 FLOOR_ID = "warehouse"
 MAP_SIZE = (1130, 1080)
 M_PER_PX = 0.3048 / 34.282
 CAMERAS = tuple(f"Cam{index:03d}" for index in range(1, 13))
+
+
+class _CameraPayload(TypedDict):
+    zone: str
+    floor: str
+    map_xy: list[float]
+    coverage_polygon: list[list[float]]
+    calibration: dict[str, object]
+
+
+class _BlindNodePayload(TypedDict):
+    id: str
+    floor: str
+    map_xy: list[float]
+    borders: list[str]
+    dwell: dict[str, float]
 
 
 def _matrix3(values: list[float]) -> list[list[float]]:
@@ -123,10 +151,18 @@ def _edge(
     }
 
 
-def canonical_site(repository_root: Path) -> dict:
+def canonical_site(repository_root: Path, *, version: str = SITE_VERSION) -> dict:
     fixture = repository_root / "data/nvidia_mtmc/mtmc_12cam"
+    if version not in {SITE_VERSION, PHYSICAL_SITE_VERSION}:
+        raise ValueError(f"unsupported NVIDIA 12cam site version: {version}")
+    rack_top, rack_bottom = 185, 790
+    if version == PHYSICAL_SITE_VERSION:
+        if hashlib.sha256((fixture / "map.png").read_bytes()).hexdigest() != MAP_SHA256:
+            raise ValueError("NVIDIA rack geometry requires the reviewed floor image")
+        # Leave the painted end-of-aisle buffers walkable and retain a margin around the rack hardware.
+        rack_top, rack_bottom = 205, 776
     homographies = nvidia_pixel_to_map_homographies(fixture, list(CAMERAS))
-    cameras = {}
+    cameras: dict[str, _CameraPayload] = {}
     for camera_id in CAMERAS:
         homography = homographies[camera_id]
         map_xy = _clip(project_pixel(homography, 960, 1080))
@@ -196,7 +232,7 @@ def canonical_site(repository_root: Path) -> dict:
         "blind-south": (650.0, 850.0),
         "blind-exit": (650.0, 950.0),
     }
-    blind_nodes = [
+    blind_nodes: list[_BlindNodePayload] = [
         {
             "id": name,
             "floor": FLOOR_ID,
@@ -208,7 +244,8 @@ def canonical_site(repository_root: Path) -> dict:
     ]
     route_edges = []
     for camera_id, camera in cameras.items():
-        camera_xy = tuple(camera["map_xy"])
+        x, y = camera["map_xy"]
+        camera_xy = (x, y)
         hub = (
             "blind-north"
             if camera_xy[1] < 500
@@ -234,7 +271,7 @@ def canonical_site(repository_root: Path) -> dict:
 
     return {
         "site": SITE_ID,
-        "version": SITE_VERSION,
+        "version": version,
         "timezone": "UTC",
         "map": {
             "floors": [
@@ -247,13 +284,13 @@ def canonical_site(repository_root: Path) -> dict:
                         [[25, 20], [1105, 20], [1105, 1065], [25, 1065]]
                     ],
                     "blocked_polygons": [
-                        [[35, 185], [78, 185], [78, 790], [35, 790]],
-                        [[203, 185], [244, 185], [244, 790], [203, 790]],
-                        [[372, 185], [419, 185], [419, 790], [372, 790]],
-                        [[543, 185], [589, 185], [589, 790], [543, 790]],
-                        [[712, 185], [755, 185], [755, 790], [712, 790]],
-                        [[883, 185], [929, 185], [929, 790], [883, 790]],
-                        [[1052, 185], [1098, 185], [1098, 790], [1052, 790]],
+                        *[
+                            [[left, rack_top], [right, rack_top], [right, rack_bottom], [left, rack_bottom]]
+                            for left, right in (
+                                (35, 78), (203, 244), (372, 419), (543, 589),
+                                (712, 755), (883, 929), (1052, 1098),
+                            )
+                        ],
                         [[780, 565], [870, 565], [870, 775], [780, 775]],
                         [[955, 665], [1040, 665], [1040, 780], [955, 780]],
                     ],
@@ -287,6 +324,78 @@ def calibration_checksums(site: dict) -> dict[str, str]:
     }
 
 
+def _ensure_params_version(root: Path, source: Path, version: str) -> None:
+    expected = preview_params(source)
+    if expected["version"] != version:
+        raise ValueError(f"unexpected NVIDIA parameter version in {source.name}")
+    registry = FilesystemSiteConfigRegistry(root)
+    try:
+        actual = registry.params(version)
+    except KeyError:
+        try:
+            publish_params(source, root)
+        except PublishConflictError:
+            pass
+        actual = registry.params(version)
+    if actual.checksum != expected["checksum"]:
+        raise ValueError(f"existing NVIDIA parameters for {version} differ from the pinned source")
+
+
+def ensure_anchor_params(root: Path, repository_root: Path) -> None:
+    """Publish the searchable anchor and review profiles alongside earlier pins."""
+    fixture = repository_root / "data/nvidia_mtmc/mtmc_12cam"
+    _ensure_params_version(root, fixture / "routing-params.nvidia-anchor-v2.yaml", ANCHOR_PARAMS_VERSION)
+    _ensure_params_version(root, fixture / "routing-params.nvidia-reacquisition-v3.yaml", REACQUISITION_PARAMS_VERSION)
+
+
+def ensure_four_cam_site(root: Path, repository_root: Path, *, publish: bool = True) -> str:
+    source = repository_root / "data/nvidia_mtmc/mtmc_4cam"
+    expected = preview_site(source)
+    if (expected["site_id"], expected["version"]) != (FOUR_CAM_SITE_ID, FOUR_CAM_SITE_VERSION):
+        raise ValueError("unexpected NVIDIA 4cam site identity")
+    registry = FilesystemSiteConfigRegistry(root)
+    try:
+        actual = registry.site(FOUR_CAM_SITE_ID, FOUR_CAM_SITE_VERSION)
+    except (KeyError, FileNotFoundError):
+        if not publish:
+            raise
+        try:
+            publish_site(source, root)
+        except PublishConflictError:
+            pass
+        actual = registry.site(FOUR_CAM_SITE_ID, FOUR_CAM_SITE_VERSION)
+    expected_assets = {item["asset_id"]: item["sha256"] for item in expected["assets"]}
+    if actual.checksum != expected["graph_checksum"] or expected_assets != {
+        item.asset_id: item.sha256 for item in actual.assets
+    }:
+        raise ValueError("existing NVIDIA 4cam site differs from the pinned source")
+    return actual.checksum
+
+
+def ensure_physical_site(root: Path, repository_root: Path, *, publish: bool = True) -> str:
+    """Publish the reviewed 12cam rack geometry as a separate immutable version."""
+    site = canonical_site(repository_root, version=PHYSICAL_SITE_VERSION)
+    expected_checksum = model_checksum(parse_site(site))
+    registry = FilesystemSiteConfigRegistry(root)
+    try:
+        actual = registry.site(SITE_ID, PHYSICAL_SITE_VERSION)
+    except (KeyError, FileNotFoundError):
+        if not publish:
+            raise
+        with TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            shutil.copyfile(repository_root / "data/nvidia_mtmc/mtmc_12cam/map.png", source / "map.png")
+            (source / "site.yaml").write_text(yaml.safe_dump(site, sort_keys=False), encoding="utf-8")
+            try:
+                publish_site(source, root)
+            except PublishConflictError:
+                pass
+        actual = registry.site(SITE_ID, PHYSICAL_SITE_VERSION)
+    if actual.checksum != expected_checksum or {asset.sha256 for asset in actual.assets} != {MAP_SHA256}:
+        raise ValueError("existing NVIDIA 12cam physical site differs from the reviewed source")
+    return actual.checksum
+
+
 def write_site_registry(
     root: Path,
     repository_root: Path,
@@ -315,4 +424,5 @@ def write_site_registry(
         ),
         encoding="utf-8",
     )
+    ensure_anchor_params(root, repository_root)
     return root, calibration_checksums(site)

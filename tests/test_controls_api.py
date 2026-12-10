@@ -256,6 +256,17 @@ async def test_dashboard_catalog_case_detail_reference_and_candidate_state():
 
         candidate = created.json()["candidates"][0]
         assert candidate["decision_state"] == "UNREVIEWED"
+        repository = system.manager.repository
+        case = repository.get("api-case")
+        assert case.latest_route is not None
+        case.latest_route.step_result.needs_review = [candidate["tracklet_id"]]
+        repository.save(case, case.revision)
+        review_view = await client.get(
+            "/v1/cases/api-case/view", headers={"authorization": f"Bearer {token}"}
+        )
+        assert review_view.status_code == 200
+        assert "EARLY_REVIEW" in review_view.json()["candidates"][0]["flags"]
+        assert review_view.json()["candidates"][0]["decision_state"] == "UNREVIEWED"
         decision = ReviewDecisionBody(
             decision_id="dashboard-confirm",
             candidate_id=candidate["candidate_id"],
@@ -274,6 +285,68 @@ async def test_dashboard_catalog_case_detail_reference_and_candidate_state():
         assert confirmed_candidate["decision_state"] == "CONFIRMED"
         assert confirmed_candidate["active_decision_id"] == "dashboard-confirm"
         assert confirmed_candidate["clip_state"] == "CONFIRMED"
+        assert "EARLY_REVIEW" not in confirmed_candidate["flags"]
+
+
+@pytest.mark.anyio
+async def test_manual_sighting_keeps_closed_case_closed_and_renders_distinct_evidence():
+    system = make_system()
+    app = create_app(system.manager, auth=system.auth, scheduler=system.scheduler, run_fake_jobs_inline=True)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        token = await login(client, "root", "root-password-for-tests")
+        created = await create_case_http(client, body(system.root_user.user_id), token, "create-manual")
+        assert created.status_code == 201
+        closed = await client.post(
+            "/v1/cases/api-case/commands/close",
+            headers=headers("close-manual", token),
+            json={"command_id": "close-manual", "action": "CLOSE",
+                  "operator_id": system.root_user.user_id, "occurred_at": BASE.isoformat()},
+        )
+        assert closed.status_code == 200
+        before = system.manager.repository.get("api-case")
+        report = {"sighting_id": "report-1", "camera_id": "B", "source": "WITNESS",
+                  "observed_at": (BASE + timedelta(seconds=45)).isoformat(),
+                  "uncertainty_s": 15, "confidence": 0.7}
+        path = "/v1/cases/api-case/manual-sightings"
+        unauthenticated = await client.post(path, json=report, headers={"idempotency-key": "no-token"})
+        assert unauthenticated.status_code == 401
+        invalid = await client.post(path, json={**report, "camera_id": "unknown"}, headers=headers("bad", token))
+        assert invalid.status_code == 409
+        recorded = await client.post(path, json=report, headers=headers("manual", token))
+        assert recorded.status_code == 200, recorded.text
+        view = recorded.json()
+        assert view["lifecycle"] == "CLOSED"
+        assert view["route_revision"] > closed.json()["route_revision"]
+        assert [item["sighting_id"] for item in view["manual_sightings"]] == ["report-1"]
+        assert view["best_hypothesis"]["visits"] == closed.json()["best_hypothesis"]["visits"]
+        assert view["estimate"]["last_observed_time"] == closed.json()["estimate"]["last_observed_time"]
+        svg = await client.get(view["rendered_route_maps"][0]["url"], headers=headers("view", token))
+        assert 'data-role="manual-sighting"' in svg.text
+        assert "Manual sighting, unverified" in svg.text
+        after = system.manager.repository.get("api-case")
+        assert after.closed_at == before.closed_at
+        assert after.retention_due_at == before.retention_due_at
+        assert view["search_progress"]["jobs_total"] == closed.json()["search_progress"]["jobs_total"]
+        duplicate = await client.post(path, json=report, headers=headers("manual", token))
+        assert duplicate.status_code == 200
+        assert duplicate.json()["route_revision"] == view["route_revision"]
+        candidate = view["candidates"][0]
+        confirmed = await client.post(
+            "/v1/cases/api-case/decisions", headers=headers("confirm-manual", token),
+            json={"decision_id": "confirm-manual", "candidate_id": candidate["candidate_id"],
+                  "tracklet_id": candidate["tracklet_id"], "decision": "CONFIRM",
+                  "operator_id": system.root_user.user_id, "occurred_at": BASE.isoformat()},
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        revoked = await client.post(
+            "/v1/cases/api-case/decisions/confirm-manual/revoke", headers=headers("revoke-manual", token),
+            json={"revocation_id": "revoke-manual", "decision_id": "confirm-manual",
+                  "operator_id": system.root_user.user_id, "occurred_at": BASE.isoformat(),
+                  "reason": "operator corrected candidate selection"},
+        )
+        assert revoked.status_code == 200, revoked.text
+        assert revoked.json()["manual_sightings"] == view["manual_sightings"]
+        assert revoked.json()["lifecycle"] == "CLOSED"
 
 
 @pytest.mark.anyio

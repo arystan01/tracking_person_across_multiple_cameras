@@ -3,9 +3,8 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import time
-
 from javes_workers import HttpWorkerClient
+from javes_workers.polling import run_worker_loop
 from javes_telemetry import configure_telemetry, shutdown_telemetry
 
 from .archive import HttpClipArchive
@@ -38,6 +37,7 @@ def main() -> None:
     if args.poll_seconds < 0:
         parser.error("--poll-seconds must not be negative")
     logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     configure_telemetry("javes-clip-worker")
     client = HttpWorkerClient(args.main_url, "clip", args.token, args.worker_id)
     store = ClipStore(args.state_db, args.artifact_root)
@@ -48,18 +48,7 @@ def main() -> None:
     )
     runner = ClipTaskRunner(ClipWorker(store, archive), client)
     try:
-        while True:
-            try:
-                processed = runner.run_once()
-            except Exception:
-                logging.exception('Could not claim Clip tasks')
-                if args.once:
-                    raise
-                processed = 0
-            if args.once:
-                return
-            if not processed:
-                time.sleep(args.poll_seconds)
+        run_worker_loop(runner.run_once, poll_seconds=args.poll_seconds, once=args.once)
     finally:
         store.close()
         archive.client.close()
